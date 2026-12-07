@@ -1,0 +1,444 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated lawyer or staff user profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "activeFirmId": { "type": "string", "maxLength": 128 },
+        "mfaEnabled": { "type": "boolean" },
+        "mfaPinHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "mfaEnabled", "createdAt", "updatedAt"]
+    },
+    "Firm": {
+      "title": "Firm",
+      "description": "Law firm / legal office tenant container",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "licenseNumber": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "city", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "FirmMember": {
+      "title": "FirmMember",
+      "description": "Member belonging to a law firm with RBAC role",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "admin_staff", "billing"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "joinedAt", "updatedAt"]
+    },
+    "FirmInvite": {
+      "title": "FirmInvite",
+      "description": "Invitation to join a law firm",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "firmId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "firmName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["partner", "lawyer", "paralegal", "admin_staff", "billing"] },
+        "inviteCode": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "firmId", "firmName", "email", "role", "inviteCode", "invitedByUid", "status", "createdAt"]
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Tracked user session per device for session management and remote revocation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "deviceName", "status", "lastSeenAt", "createdAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Law firm client (individual or organization)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "clientType": { "type": "string", "enum": ["individual", "organization"] },
+        "phone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientNumber", "fullName", "clientType", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LegalCase": {
+      "title": "LegalCase",
+      "description": "Legal case file managed by a firm",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caseNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "caseType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "court": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "circuit": { "type": "string", "maxLength": 150 },
+        "parties": { "type": "array" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "leadLawyerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "leadLawyerName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "registrationDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "pleading", "adjourned", "judgment_pending", "closed", "archived"] },
+        "factsSummary": { "type": "string", "maxLength": 20000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "caseNumber", "title", "caseType", "court", "clientId", "clientName", "leadLawyerUid", "leadLawyerName", "registrationDate", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CaseHearing": {
+      "title": "CaseHearing",
+      "description": "Scheduled court hearing for a case",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hearingDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "court": { "type": "string", "maxLength": 150 },
+        "circuit": { "type": "string", "maxLength": 150 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "nextAction": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["scheduled", "completed", "postponed"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "caseId", "hearingDate", "status", "createdByUid", "createdAt"]
+    },
+    "CaseTask": {
+      "title": "CaseTask",
+      "description": "Legal task or procedure linked to a case",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "assigneeName": { "type": "string", "maxLength": 150 },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "caseId", "title", "priority", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CaseDocument": {
+      "title": "CaseDocument",
+      "description": "Document metadata and OCR-extracted text for a case",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "category": { "type": "string", "maxLength": 80 },
+        "fileName": { "type": "string", "maxLength": 250 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "extractedText": { "type": "string", "maxLength": 50000 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "caseId", "title", "category", "fileName", "uploadedByUid", "uploadedByName", "createdAt"]
+    },
+    "TimelineEvent": {
+      "title": "TimelineEvent",
+      "description": "Immutable case timeline entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "caseId", "eventType", "summary", "actorUid", "actorName", "createdAt"]
+    },
+    "LegalDraft": {
+      "title": "LegalDraft",
+      "description": "Legal petition, memo, contract, or notice draft requiring lawyer approval",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "docType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "content": { "type": "string", "maxLength": 60000 },
+        "citations": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "approved"] },
+        "version": { "type": "integer" },
+        "changeId": { "type": "string", "maxLength": 128 },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "docType", "title", "content", "status", "version", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "DraftVersion": {
+      "title": "DraftVersion",
+      "description": "Historical version snapshot of a legal draft",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "integer" },
+        "content": { "type": "string", "maxLength": 60000 },
+        "changeNote": { "type": "string", "maxLength": 500 },
+        "savedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "savedByName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "version", "content", "savedByUid", "savedByName", "createdAt"]
+    },
+    "CustomLaw": {
+      "title": "CustomLaw",
+      "description": "Verified firm-added Yemeni legislation or judicial principle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "lawNumber": { "type": "string", "maxLength": 80 },
+        "year": { "type": "integer" },
+        "legislationType": { "type": "string", "enum": ["constitution", "law", "regulation", "decree", "judicial_principle", "amendment"] },
+        "source": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "publishedDate": { "type": "string", "maxLength": 40 },
+        "effectiveDate": { "type": "string", "maxLength": 40 },
+        "verificationStatus": { "type": "string", "enum": ["verified", "needs_review"] },
+        "articlesText": { "type": "string", "maxLength": 50000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "year", "legislationType", "source", "verificationStatus", "articlesText", "createdByUid", "createdAt"]
+    },
+    "AgentLog": {
+      "title": "AgentLog",
+      "description": "Multi-agent execution audit trail",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "promptSummary": { "type": "string", "maxLength": 1000 },
+        "outputSummary": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["completed", "error"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "agentName", "promptSummary", "status", "actorUid", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Firm security and compliance audit trail",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "resourceType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "resourceId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "resourceType", "actorUid", "createdAt"]
+    },
+    "LegalInvoice": {
+      "title": "LegalInvoice",
+      "description": "Firm client billing invoice and fee tracking record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseTitle": { "type": "string", "maxLength": 250 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "amount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["YER", "SAR", "USD"] },
+        "dueDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "partial", "paid", "cancelled"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceNumber", "clientId", "clientName", "description", "amount", "paidAmount", "currency", "dueDate", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "LegalAppointment": {
+      "title": "LegalAppointment",
+      "description": "Firm or personal legal appointment, deadline, or legal diary entry linked to cases and Google Calendar",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "appointmentType": { "type": "string", "enum": ["hearing", "deadline", "meeting", "filing", "diary_note"] },
+        "date": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "startTime": { "type": "string", "maxLength": 20 },
+        "endTime": { "type": "string", "maxLength": 20 },
+        "location": { "type": "string", "maxLength": 250 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "legalBasis": { "type": "string", "maxLength": 250 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "caseTitle": { "type": "string", "maxLength": 250 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 200 },
+        "assignedToUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedToName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "isPersonal": { "type": "boolean" },
+        "reminderMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["scheduled", "completed", "cancelled"] },
+        "googleCalendarEventId": { "type": "string", "maxLength": 200 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "appointmentType", "date", "assignedToUid", "assignedToName", "isPersonal", "reminderMinutes", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AgentTraining": {
+      "title": "AgentTraining",
+      "description": "Custom firm-level AI agent training instruction and extracted knowledge from prompt, image, PDF, Word (.docx), or audio",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetAgentId": { "type": "string", "enum": ["all", "orchestrator", "research", "drafting", "case_analysis", "defense_strategy", "contract_review", "ocr", "legal_review", "deadline"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "sourceType": { "type": "string", "enum": ["prompt", "image", "pdf", "docx", "audio"] },
+        "fileName": { "type": "string", "maxLength": 250 },
+        "mimeType": { "type": "string", "maxLength": 150 },
+        "promptInstruction": { "type": "string", "maxLength": 8000 },
+        "extractedKnowledge": { "type": "string", "maxLength": 30000 },
+        "isActive": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetAgentId", "title", "sourceType", "promptInstruction", "extractedKnowledge", "isActive", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile (owner-only)"
+    },
+    "/firms/{firmId}": {
+      "schema": { "$ref": "#/entities/Firm" },
+      "description": "Law firm tenant root document"
+    },
+    "/firms/{firmId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/FirmMember" },
+      "description": "Firm members and RBAC roles"
+    },
+    "/firms/{firmId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/FirmInvite" },
+      "description": "Firm member invitations"
+    },
+    "/invitesByCode/{inviteCode}": {
+      "schema": { "$ref": "#/entities/FirmInvite" },
+      "description": "Lookup index for pending firm invitations"
+    },
+    "/firms/{firmId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/DeviceSession" },
+      "description": "Active and revoked device sessions"
+    },
+    "/firms/{firmId}/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Firm-isolated clients"
+    },
+    "/firms/{firmId}/cases/{caseId}": {
+      "schema": { "$ref": "#/entities/LegalCase" },
+      "description": "Firm-isolated legal cases"
+    },
+    "/firms/{firmId}/cases/{caseId}/hearings/{hearingId}": {
+      "schema": { "$ref": "#/entities/CaseHearing" },
+      "description": "Hearings for a legal case"
+    },
+    "/firms/{firmId}/cases/{caseId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/CaseTask" },
+      "description": "Tasks and procedures for a legal case"
+    },
+    "/firms/{firmId}/cases/{caseId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/CaseDocument" },
+      "description": "Documents and OCR text for a legal case"
+    },
+    "/firms/{firmId}/cases/{caseId}/timeline/{eventId}": {
+      "schema": { "$ref": "#/entities/TimelineEvent" },
+      "description": "Chronological timeline events for a legal case"
+    },
+    "/firms/{firmId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/LegalDraft" },
+      "description": "Legal petitions, memos, contracts, and notices"
+    },
+    "/firms/{firmId}/drafts/{draftId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/DraftVersion" },
+      "description": "Version snapshots of a legal draft"
+    },
+    "/firms/{firmId}/customLaws/{lawId}": {
+      "schema": { "$ref": "#/entities/CustomLaw" },
+      "description": "Firm-verified legal texts and principles"
+    },
+    "/firms/{firmId}/agentLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AgentLog" },
+      "description": "Multi-agent execution audit logs"
+    },
+    "/firms/{firmId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Security and compliance audit logs"
+    },
+    "/firms/{firmId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/LegalInvoice" },
+      "description": "Firm client billing invoices and payment tracking"
+    },
+    "/firms/{firmId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/LegalAppointment" },
+      "description": "Firm and personal legal appointments, statutory deadlines, and legal diary notes"
+    },
+    "/firms/{firmId}/agentTrainings/{trainingId}": {
+      "schema": { "$ref": "#/entities/AgentTraining" },
+      "description": "Firm-isolated AI agent training prompts and extracted multimodal knowledge"
+    }
+  }
+}

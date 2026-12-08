@@ -17,6 +17,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '2001-02-20',
     verificationStatus: 'verified',
     versionDate: '2001-02-20',
+    lastUpdatedDate: '2001-02-20',
     amendmentsNote: 'يتضمن التعديلات الدستورية الصادرة في فبراير 2001.',
     relatedLaws: ['ye-civil-procedures-40-2002', 'ye-criminal-procedures-13-1994'],
     articles: [
@@ -58,6 +59,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '2002-04-15',
     verificationStatus: 'verified',
     versionDate: '2002-04-15',
+    lastUpdatedDate: '2002-04-15',
     amendmentsNote: 'صدر بديلاً عن القرار الجمهوري بالقانون رقم (19) لسنة 1992م بشأن القانون المدني.',
     relatedLaws: ['ye-commercial-code-32-1991', 'ye-civil-procedures-40-2002'],
     articles: [
@@ -99,6 +101,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '2002-11-30',
     verificationStatus: 'verified',
     versionDate: '2002-11-30',
+    lastUpdatedDate: '2010-01-01',
     amendmentsNote: 'عُدلت بعض مواده بالقانون رقم (2) لسنة 2010م؛ يرجى التحقق من التعديلات في حالات التنفيذ والمدد.',
     relatedLaws: ['ye-civil-code-14-2002', 'ye-arbitration-22-1992'],
     articles: [
@@ -135,6 +138,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1991-04-13',
     verificationStatus: 'needs_review',
     versionDate: '1991-04-13',
+    lastUpdatedDate: '1991-04-13',
     amendmentsNote: 'صدرت تعديلات لاحقة على بعض أحكام الأوراق التجارية والسجل التجاري؛ يلزم مطابقة النص مع آخر طبعة رسمية.',
     relatedLaws: ['ye-civil-code-14-2002', 'ye-arbitration-22-1992'],
     articles: [
@@ -161,6 +165,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1994-10-12',
     verificationStatus: 'verified',
     versionDate: '1994-10-12',
+    lastUpdatedDate: '1994-10-12',
     amendmentsNote: 'المرجع الإجرائي الأساسي أمام النيابات والمحاكم الجزائية.',
     relatedLaws: ['ye-constitution-2001'],
     articles: [
@@ -192,6 +197,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1995-03-04',
     verificationStatus: 'verified',
     versionDate: '1995-03-04',
+    lastUpdatedDate: '2008-01-01',
     amendmentsNote: 'عُدل بالقانون رقم (25) لسنة 1997م والقانون رقم (15) لسنة 2008م.',
     relatedLaws: ['ye-civil-code-14-2002'],
     articles: [
@@ -218,6 +224,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1992-03-29',
     verificationStatus: 'verified',
     versionDate: '1999-04-01',
+    lastUpdatedDate: '1999-04-01',
     amendmentsNote: 'تضمن تعديلات القانون رقم (27) لسنة 1998م والقانون رقم (24) لسنة 1999م.',
     relatedLaws: ['ye-civil-procedures-40-2002'],
     articles: [
@@ -244,6 +251,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1992-03-29',
     verificationStatus: 'verified',
     versionDate: '1997-01-01',
+    lastUpdatedDate: '1997-01-01',
     amendmentsNote: 'تضمن تعديلات القانون رقم (32) لسنة 1997م.',
     relatedLaws: ['ye-commercial-code-32-1991', 'ye-civil-procedures-40-2002'],
     articles: [
@@ -270,6 +278,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1992-03-29',
     verificationStatus: 'verified',
     versionDate: '1996-05-01',
+    lastUpdatedDate: '1996-05-01',
     amendmentsNote: 'عُدلت بعض مواده بالقانون رقم (20) لسنة 1996م؛ يعد المرجع الأساسي لطرق الإثبات أمام المحاكم.',
     relatedLaws: ['ye-civil-procedures-40-2002', 'ye-civil-code-14-2002'],
     articles: [
@@ -301,6 +310,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1994-10-12',
     verificationStatus: 'verified',
     versionDate: '1994-10-12',
+    lastUpdatedDate: '1994-10-12',
     amendmentsNote: 'يرجى التحقق من أي تعديلات خاصة في الجرائم الاقتصادية أو المعلوماتية.',
     relatedLaws: ['ye-criminal-procedures-13-1994', 'ye-constitution-2001'],
     articles: [
@@ -327,6 +337,7 @@ export const YEMENI_LEGISLATION_LIBRARY: YemeniLegislation[] = [
     effectiveDate: '1999-08-21',
     verificationStatus: 'verified',
     versionDate: '1999-08-21',
+    lastUpdatedDate: '1999-08-21',
     amendmentsNote: 'ينظم شروط القيد أمام المحاكم الابتدائية والاستئناف والمحكمة العليا وحقوق وواجبات المحامي.',
     relatedLaws: ['ye-civil-procedures-40-2002'],
     articles: [

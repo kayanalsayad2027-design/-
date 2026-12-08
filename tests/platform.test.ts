@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { generateLegalDocxBuffer } from '../server/exportDocx.ts';
 import {
+  assessCaseHealth,
   buildActiveCasesByCourt,
   buildActiveCasesByStatus,
   buildWeeklyCaseCompletionSeries,
@@ -10,8 +11,18 @@ import {
   getUpcoming48HourHearings,
   getWeekStartIso,
 } from '../src/lib/caseAnalytics.ts';
+import {
+  buildCaseTimelineEntries,
+  summarizeCaseTimelineCounts,
+} from '../src/lib/caseTimeline.ts';
 import { computeLineDiff } from '../src/lib/lineDiff.ts';
-import { normalizeArabic, searchLegalLibrary } from '../src/lib/searchEngine.ts';
+import {
+  cosineSimilarity,
+  mergeHybridSearchResults,
+  normalizeArabic,
+  searchLegalLibrary,
+} from '../src/lib/searchEngine.ts';
+import { YEMENI_LEGISLATION_LIBRARY } from '../src/data/yemeniLaws.ts';
 import { calculateYemeniDeadline } from '../src/lib/yemeniDeadlines.ts';
 import { buildGoogleCalendarEventBody } from '../src/services/googleCalendarService.ts';
 import { ROLE_PERMISSIONS, type LegalCase } from '../src/types/legal.ts';
@@ -22,6 +33,17 @@ import {
   extractDocxRawText,
   isDocxAttachment,
 } from '../server/agentTraining.ts';
+import { cleanLetterheadField } from '../server/letterheadAi.ts';
+import JSZip from 'jszip';
+import { extractCaseDocumentContent } from '../server/documentExtractor.ts';
+import {
+  buildCaseDossierDocxContent,
+  buildCaseDossierPrintHtml,
+  buildInvoiceReminderMessage,
+  escapeHtml,
+  isValidSafeLogoDataUrl,
+  resolveFirmLetterhead,
+} from '../src/lib/letterhead.ts';
 import {
   FONT_PRESET_OPTIONS,
   isValidFontPreset,
@@ -38,6 +60,9 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     expect(ROLE_PERMISSIONS.lawyer.canManageMembers).toBe(false);
     expect(ROLE_PERMISSIONS.paralegal.canCreateDrafts).toBe(true);
     expect(ROLE_PERMISSIONS.paralegal.canApproveDrafts).toBe(false);
+    expect(ROLE_PERMISSIONS.trainee.canCreateDrafts).toBe(true);
+    expect(ROLE_PERMISSIONS.trainee.canApproveDrafts).toBe(false);
+    expect(ROLE_PERMISSIONS.trainee.canManageFirm).toBe(false);
     expect(ROLE_PERMISSIONS.admin_staff.canRunAiAgents).toBe(false);
     expect(ROLE_PERMISSIONS.billing.canManageCases).toBe(false);
     expect(ROLE_PERMISSIONS.billing.canManageBillingView).toBe(true);
@@ -68,6 +93,17 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     // Custom AI agent trainings validation
     expect(rules).toContain('function isValidAgentTraining(data, trainingId)');
     expect(rules).toContain('match /agentTrainings/{trainingId}');
+    // Trainee supervision tasks & direct owner-trainee communication rules
+    expect(rules).toContain('function isValidTraineeTask(data, taskId)');
+    expect(rules).toContain('match /traineeTasks/{taskId}');
+    expect(rules).toContain('function isValidTraineeMessage(data, messageId)');
+    expect(rules).toContain('match /traineeMessages/{messageId}');
+    // Firm work rules & internal directives
+    expect(rules).toContain('function isValidFirmWorkRule(data, ruleId)');
+    expect(rules).toContain('match /workRules/{ruleId}');
+    // Structured firm work & hearing schedules
+    expect(rules).toContain('function isValidFirmWorkSchedule(data, scheduleId)');
+    expect(rules).toContain('match /workSchedules/{scheduleId}');
   });
 
   it('normalizes Arabic legal queries and retrieves verified Yemeni articles accurately (including Evidence, Penal & Advocates laws)', () => {
@@ -144,8 +180,8 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     expect(diff.some((d) => d.type === 'added' && d.text === 'وتحميله أتعاب المحاماة')).toBe(true);
   });
 
-  it('defines all 9 specialized legal AI agents', () => {
-    expect(AGENT_CATALOG.length).toBe(9);
+  it('defines all 10 specialized legal AI agents including petition_evaluator', () => {
+    expect(AGENT_CATALOG.length).toBe(10);
     const ids = AGENT_CATALOG.map((a) => a.id);
     expect(ids).toEqual([
       'orchestrator',
@@ -157,6 +193,7 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
       'ocr',
       'legal_review',
       'deadline',
+      'petition_evaluator',
     ]);
   });
 
@@ -247,13 +284,21 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     expect(byCourt).toEqual([{ court: 'المحكمة التجارية بالأمانة', count: 2 }]);
   });
 
-  it('generates a valid RTL Word (.docx) buffer for legal petitions and memos', async () => {
+  it('generates a valid RTL Word (.docx) buffer for legal petitions and memos with custom letterhead and logo', async () => {
+    // 1x1 transparent PNG
+    const samplePngDataUri =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
     const buf = await generateLegalDocxBuffer({
       title: 'صحيفة دعوى تجارية',
       docType: 'صحيفة دعوى',
       firmName: 'مكتب العدالة للمحاماة',
-      status: 'draft',
-      version: 1,
+      firmSubtitle: 'ترخيص رقم 990 · صنعاء',
+      footerNote: 'تذييل رسمي معتمد للمكتب',
+      stampText: 'توقيع وختم المحامي',
+      logoBase64: samplePngDataUri,
+      status: 'approved',
+      version: 2,
       content: 'بسم الله الرحمن الرحيم\nوقائع الدعوى...\nالطلبات...',
       citations: ['المادة (104) من قانون المرافعات رقم 40 لسنة 2002م'],
     });
@@ -266,6 +311,8 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     const extracted = await extractDocxRawText(buf.toString('base64'));
     expect(extracted).toContain('صحيفة دعوى تجارية');
     expect(extracted).toContain('وقائع الدعوى');
+    expect(extracted).toContain('ترخيص رقم 990');
+    expect(extracted).toContain('توقيع وختم المحامي');
   });
 
   it('detects training file sources and injects only matching active firm trainings into agent prompts', () => {
@@ -320,6 +367,36 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     expect(block).toContain('تدريب خاص بالصياغة');
     expect(block).not.toContain('تدريب معطل');
     expect(block).not.toContain('تدريب لوكيل آخر فقط');
+
+    const evalBlock = buildAgentTrainingInstructionBlock('petition_evaluator', [
+      {
+        title: 'قاعدة عامة للمكتب',
+        targetAgentId: 'all',
+        sourceType: 'prompt',
+        promptInstruction: 'التأكد من ذكر رقم وتاريخ التوكيل.',
+        extractedKnowledge: '',
+        isActive: true,
+      },
+      {
+        title: 'معايير تقييم صحف الاستئناف',
+        targetAgentId: 'petition_evaluator',
+        sourceType: 'prompt',
+        promptInstruction: 'فحص ميعاد الاستئناف وفق المادة 279 مرافعات (30 يوماً).',
+        extractedKnowledge: 'إبراز أي بطلان في الإعلان القضائي.',
+        isActive: true,
+      },
+      {
+        title: 'قاعدة خاصة بالعقود',
+        targetAgentId: 'contract_review',
+        sourceType: 'prompt',
+        promptInstruction: 'فحص بنود الغرامة التهديدية.',
+        extractedKnowledge: '',
+        isActive: true,
+      },
+    ]);
+    expect(evalBlock).toContain('معايير تقييم صحف الاستئناف');
+    expect(evalBlock).toContain('قاعدة عامة للمكتب');
+    expect(evalBlock).not.toContain('قاعدة خاصة بالعقود');
   });
 
   it('builds weekly time-series buckets for case completion rate and scheduled/completed court hearings', () => {
@@ -492,4 +569,603 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     expect(css).toContain(":root[data-font='tajawal']");
     expect(css).toContain(":root[data-font='amiri']");
   });
+
+  it('computes Case Health (green/yellow/red) accurately from hearing proximity and pending tasks', () => {
+    const nowMs = Date.parse('2026-12-07T09:00:00+03:00');
+    const baseCase: LegalCase = {
+      id: 'case_health_1',
+      caseNumber: '2026/88',
+      title: 'دعوى مقاولات',
+      caseType: 'تجاري',
+      court: 'المحكمة التجارية',
+      clientId: 'cl1',
+      clientName: 'شركة البناء',
+      leadLawyerUid: 'u1',
+      leadLawyerName: 'طارق',
+      registrationDate: '2026-11-01',
+      status: 'active',
+      createdByUid: 'u1',
+    };
+
+    // Green: far hearing (+15 days) and no pending tasks
+    const greenHealth = assessCaseHealth({
+      legalCase: baseCase,
+      hearings: [
+        {
+          id: 'h_far',
+          caseId: baseCase.id,
+          hearingDate: '2026-12-22',
+          status: 'scheduled',
+          createdByUid: 'u1',
+        },
+      ],
+      tasks: [
+        {
+          id: 't_done',
+          caseId: baseCase.id,
+          title: 'مذكرة سابقة',
+          priority: 'medium',
+          status: 'completed',
+          createdByUid: 'u1',
+        },
+      ],
+      nowMs,
+    });
+    expect(greenHealth.level).toBe('green');
+    expect(greenHealth.pendingTasksCount).toBe(0);
+
+    // Yellow: hearing in 5 days or 1 pending normal task
+    const yellowHealth = assessCaseHealth({
+      legalCase: baseCase,
+      hearings: [
+        {
+          id: 'h_mid',
+          caseId: baseCase.id,
+          hearingDate: '2026-12-12',
+          status: 'scheduled',
+          createdByUid: 'u1',
+        },
+      ],
+      tasks: [
+        {
+          id: 't_pend',
+          caseId: baseCase.id,
+          title: 'تجهيز حافظة المستندات',
+          dueDate: '2026-12-11',
+          priority: 'medium',
+          status: 'pending',
+          createdByUid: 'u1',
+        },
+      ],
+      nowMs,
+    });
+    expect(yellowHealth.level).toBe('yellow');
+    expect(yellowHealth.pendingTasksCount).toBe(1);
+    expect(yellowHealth.nextHearingDays).toBe(5);
+
+    // Red: hearing within 2 days or overdue/urgent task
+    const redHealth = assessCaseHealth({
+      legalCase: baseCase,
+      hearings: [
+        {
+          id: 'h_soon',
+          caseId: baseCase.id,
+          hearingDate: '2026-12-08',
+          status: 'scheduled',
+          createdByUid: 'u1',
+        },
+      ],
+      tasks: [
+        {
+          id: 't_overdue',
+          caseId: baseCase.id,
+          title: 'إيداع الرد قبل الجلسة',
+          dueDate: '2026-12-06',
+          priority: 'high',
+          status: 'pending',
+          createdByUid: 'u1',
+        },
+      ],
+      nowMs,
+    });
+    expect(redHealth.level).toBe('red');
+    expect(redHealth.overdueTasksCount).toBe(1);
+    expect(redHealth.nextHearingDays).toBe(1);
+  });
+
+  it('sanitizes extracted letterhead fields and detects multimodal letterhead sources', () => {
+    expect(cleanLetterheadField('   ', 150)).toBeUndefined();
+    expect(cleanLetterheadField(null, 150)).toBeUndefined();
+    expect(cleanLetterheadField('  مكتب   العدالة\n  للمحاماة  ', 150)).toBe('مكتب العدالة للمحاماة');
+    expect(cleanLetterheadField('أ'.repeat(200), 50)?.length).toBe(50);
+
+    expect(detectTrainingSourceType(undefined, undefined)).toBe('prompt');
+    expect(detectTrainingSourceType('image/jpeg', 'letterhead.jpg')).toBe('image');
+    expect(detectTrainingSourceType('application/pdf', 'letterhead.pdf')).toBe('pdf');
+    expect(detectTrainingSourceType('', 'template.docx')).toBe('docx');
+    expect(detectTrainingSourceType('audio/webm', 'voice.webm')).toBe('audio');
+  });
+
+  it('resolves cloud firm letterhead safely, escapes HTML, and validates safe logo data URLs', () => {
+    const samplePngDataUri =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    expect(isValidSafeLogoDataUrl(samplePngDataUri)).toBe(true);
+    expect(isValidSafeLogoDataUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
+    expect(isValidSafeLogoDataUrl('javascript:alert(1)')).toBe(false);
+
+    const lh = resolveFirmLetterhead({
+      id: 'f1',
+      name: 'مكتب صنعاء للمحاماة',
+      city: 'صنعاء',
+      licenseNumber: '777',
+      ownerUid: 'u1',
+      letterheadSubtitle: 'استشارات قانونية وتجارية',
+      letterheadFooterNote: 'شارع حدة - صنعاء',
+      letterheadStampText: 'توقيع المحامي الرئيسي',
+      letterheadLogoBase64: samplePngDataUri,
+    });
+    expect(lh.firmName).toBe('مكتب صنعاء للمحاماة');
+    expect(lh.subtitle).toBe('استشارات قانونية وتجارية');
+    expect(lh.footerNote).toBe('شارع حدة - صنعاء');
+    expect(lh.stampText).toBe('توقيع المحامي الرئيسي');
+    expect(lh.logoBase64).toBe(samplePngDataUri);
+
+    expect(escapeHtml('<script>alert("xss")</script>')).toBe(
+      '&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'
+    );
+
+    const reminder = buildInvoiceReminderMessage({
+      firmName: 'مكتب صنعاء للمحاماة',
+      invoice: {
+        id: 'inv1',
+        invoiceNumber: 'INV-2026-005',
+        clientId: 'cl1',
+        clientName: 'محمد علي',
+        description: 'أتعاب مرافعة ابتدائية',
+        amount: 200000,
+        paidAmount: 50000,
+        currency: 'YER',
+        dueDate: '2026-12-20',
+        status: 'partial',
+        createdByUid: 'u1',
+      },
+    });
+    expect(reminder).toContain('INV-2026-005');
+    expect(reminder).toContain('150,000 YER');
+  });
+
+  it('builds summaryRows in Word (.docx) documents, generates comprehensive case dossiers, and enforces customClauses rules', async () => {
+    const sampleCase: LegalCase = {
+      id: 'case_doss_1',
+      caseNumber: '2026/44',
+      title: 'نزاع توريد بضائع',
+      caseType: 'تجاري',
+      court: 'المحكمة التجارية بالأمانة',
+      clientId: 'cl1',
+      clientName: 'شركة التضامن',
+      leadLawyerUid: 'u1',
+      leadLawyerName: 'خالد',
+      registrationDate: '2026-11-15',
+      status: 'pleading',
+      parties: ['المدعي: شركة التضامن', 'المدعى عليه: مؤسسة الأفق'],
+      factsSummary: 'تأخر المورد عن تسليم الشحنة.',
+      createdByUid: 'u1',
+    };
+
+    const health = assessCaseHealth({
+      legalCase: sampleCase,
+      hearings: [],
+      tasks: [],
+    });
+
+    const dossierText = buildCaseDossierDocxContent({
+      legalCase: sampleCase,
+      health,
+      hearings: [],
+      tasks: [],
+      documents: [],
+      timeline: [
+        {
+          id: 'tl1',
+          caseId: 'case_doss_1',
+          eventType: 'status_change',
+          summary: 'قيد الدعوى',
+          actorUid: 'u1',
+          actorName: 'خالد',
+        },
+      ],
+    });
+    expect(dossierText).toContain('تأخر المورد عن تسليم الشحنة.');
+    expect(dossierText).toContain('قيد الدعوى');
+
+    const docxBuf = await generateLegalDocxBuffer({
+      title: 'ملف القضية الشامل: نزاع توريد بضائع',
+      docType: 'ملف قضية رسمي',
+      firmName: 'مكتب صنعاء للمحاماة',
+      status: 'approved',
+      statusLabel: 'ملف قضية رسمي · قيد المرافعة',
+      hideDraftBanner: true,
+      summaryRows: [
+        { label: 'رقم القضية', value: '2026/44' },
+        { label: 'الموكل', value: 'شركة التضامن' },
+      ],
+      version: 1,
+      content: dossierText,
+      citations: [],
+    });
+
+    const extractedBack = await extractDocxRawText(docxBuf.toString('base64'));
+    expect(extractedBack).toContain('2026/44');
+    expect(extractedBack).toContain('شركة التضامن');
+    expect(extractedBack).toContain('ملف قضية رسمي — ملف القضية الشامل: نزاع توريد بضائع');
+
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rules).toContain('function isValidCustomClause(data, clauseId)');
+    expect(rules).toContain('match /customClauses/{clauseId}');
+  });
+
+  it('extracts text cleanly from .docx and .zip archives while skipping traversal/system entries', async () => {
+    const docxBuf = await generateLegalDocxBuffer({
+      title: 'عقد إيجار تجاري',
+      docType: 'عقد',
+      firmName: 'مكتب عدن للمحاماة',
+      status: 'approved',
+      version: 1,
+      content: 'يلتزم المستأجر بسداد الأجرة الشهرية في موعدها.',
+      citations: [],
+    });
+
+    const directDocx = await extractCaseDocumentContent({
+      fileBase64: docxBuf.toString('base64'),
+      fileMimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      fileName: 'lease.docx',
+    });
+    expect(directDocx.detectedKind).toBe('docx');
+    expect(directDocx.extractedText).toContain('يلتزم المستأجر بسداد الأجرة الشهرية');
+
+    const zip = new JSZip();
+    zip.file('contracts/lease.docx', docxBuf);
+    zip.file('notes/summary.txt', 'ملخص الملاحظات الإجرائية للجلسة الأولى.');
+    zip.file('__MACOSX/._hidden.txt', 'should be skipped');
+    zip.file('bin/ignored.exe', 'binary skipped');
+
+    const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
+    const extractedZip = await extractCaseDocumentContent({
+      fileBase64: zipBuf.toString('base64'),
+      fileMimeType: 'application/zip',
+      fileName: 'case-bundle.zip',
+    });
+    expect(extractedZip.detectedKind).toBe('zip');
+    expect(extractedZip.filesProcessed).toEqual(['contracts/lease.docx', 'notes/summary.txt']);
+    expect(extractedZip.extractedText).toContain('يلتزم المستأجر بسداد الأجرة الشهرية');
+    expect(extractedZip.extractedText).toContain('ملخص الملاحظات الإجرائية للجلسة الأولى.');
+    expect(extractedZip.extractedText).not.toContain('should be skipped');
+    expect(extractedZip.extractedText).not.toContain('binary skipped');
+  });
+
+  it('tracks lawyer/trainee follow-up, judge name, required action, next hearing date, parties, and status across health, dossiers, and Firestore rules', () => {
+    const nowMs = Date.parse('2026-12-07T09:00:00+03:00');
+    const trackedCase: LegalCase = {
+      id: 'case_track_1',
+      caseNumber: '2026/205',
+      title: 'دعوى إخلاء وتسليم عين مؤجرة',
+      caseType: 'عقاري',
+      court: 'محكمة غرب الأمانة الابتدائية',
+      circuit: 'الدائرة المدنية الثانية',
+      judgeName: 'القاضي / عبد الله السالمي',
+      parties: ['المدعي: شركة المدار', 'المدعى عليه: مؤسسة البنيان'],
+      clientId: 'cl_track',
+      clientName: 'شركة المدار',
+      leadLawyerUid: 'u_lawyer',
+      leadLawyerName: 'أ. صالح محمد',
+      followUpMode: 'trainee',
+      followUpByUid: 'u_trainee',
+      followUpByName: 'المتدرب يحيى علي',
+      requiredLawyerAction: 'تقديم حافظة المستندات الأصلية وحضور المرافعة',
+      nextHearingDate: '2026-12-08',
+      registrationDate: '2026-11-20',
+      status: 'pleading',
+      factsSummary: 'إخلال المستأجر بسداد الأجرة لمدة ستة أشهر.',
+      createdByUid: 'u_lawyer',
+    };
+
+    const health = assessCaseHealth({
+      legalCase: trackedCase,
+      hearings: [],
+      tasks: [],
+      nowMs,
+    });
+    expect(health.level).toBe('red');
+    expect(health.nextHearingDate).toBe('2026-12-08');
+    expect(health.nextHearingDays).toBe(1);
+
+    const dossierContent = buildCaseDossierDocxContent({
+      legalCase: trackedCase,
+      health,
+      hearings: [],
+      tasks: [],
+      documents: [],
+      timeline: [],
+    });
+    expect(dossierContent).toContain('أحد المتدربين لديه (المتدرب يحيى علي)');
+    expect(dossierContent).toContain('القاضي / عبد الله السالمي');
+    expect(dossierContent).toContain('تقديم حافظة المستندات الأصلية وحضور المرافعة');
+    expect(dossierContent).toContain('2026-12-08');
+    expect(dossierContent).toContain('قيد المرافعة');
+
+    const printHtml = buildCaseDossierPrintHtml({
+      letterhead: resolveFirmLetterhead(null),
+      legalCase: trackedCase,
+      health,
+      hearings: [],
+      tasks: [],
+      documents: [],
+      timeline: [],
+    });
+    expect(printHtml).toContain('القاضي / عبد الله السالمي');
+    expect(printHtml).toContain('المتدرب يحيى علي');
+    expect(printHtml).toContain('تقديم حافظة المستندات الأصلية وحضور المرافعة');
+    expect(printHtml).toContain('2026-12-08');
+
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    for (const field of [
+      'judgeName',
+      'followUpMode',
+      'followUpByUid',
+      'followUpByName',
+      'requiredLawyerAction',
+      'nextHearingDate',
+    ]) {
+      expect(rules).toContain(`'${field}'`);
+    }
+  });
+
+  it('allows editing case movements and case documents safely with immutable author/timestamp rules', () => {
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const docBlockMatch = rules.match(/match \/documents\/\{docId\}[\s\S]*?match \/timeline\/\{eventId\}/);
+    expect(docBlockMatch).not.toBeNull();
+    const docBlock = docBlockMatch![0];
+
+    expect(docBlock).toContain('allow update: if isVerified()');
+    expect(docBlock).toContain('&& canManageOperations(firmId)');
+    expect(docBlock).toContain('incoming().uploadedByUid == existing().uploadedByUid');
+    expect(docBlock).toContain('incoming().uploadedByName == existing().uploadedByName');
+    expect(docBlock).toContain('incoming().createdAt == existing().createdAt');
+    expect(docBlock).toContain("affectedKeys().hasOnly(['title', 'category', 'fileName', 'mimeType', 'extractedText'])");
+    expect(docBlock).toContain('allow delete: if isValidId(firmId) && isValidId(caseId) && isValidId(docId) && isFirmAdmin(firmId);');
+
+    const firmServiceSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firmService.ts'), 'utf8');
+    expect(firmServiceSrc).toContain('export async function updateCaseHearing(');
+    expect(firmServiceSrc).toContain('export async function updateCaseTask(');
+    expect(firmServiceSrc).toContain('export async function updateCaseDocument(');
+    expect(firmServiceSrc).toContain('export async function deleteCaseDocument(');
+    expect(firmServiceSrc).toContain("eventType: 'appointment_added'");
+    expect(firmServiceSrc).toContain('CASE_STATUS_LABELS_AR');
+  });
+
+  it('builds a unified automatic Case Timeline combining status changes, appointments/hearings, and attached documents without duplicates', () => {
+    const sampleCase: LegalCase = {
+      id: 'case_tl_1',
+      caseNumber: '2026/310',
+      title: 'مطالبة مالية تجارية',
+      caseType: 'تجاري',
+      court: 'المحكمة التجارية بالأمانة',
+      clientId: 'cl_tl',
+      clientName: 'شركة المجد',
+      leadLawyerUid: 'u1',
+      leadLawyerName: 'أ. فيصل',
+      registrationDate: '2026-12-01',
+      status: 'pleading',
+      createdByUid: 'u1',
+    };
+
+    const entries = buildCaseTimelineEntries({
+      legalCase: sampleCase,
+      timeline: [
+        {
+          id: 'tl_status',
+          caseId: sampleCase.id,
+          eventType: 'status_changed',
+          summary: 'تغيير حالة القضية إلى: pleading',
+          actorUid: 'u1',
+          actorName: 'أ. فيصل',
+          createdAt: '2026-12-06T11:00:00+03:00',
+        },
+        {
+          id: 'tl_doc_logged',
+          caseId: sampleCase.id,
+          eventType: 'document_uploaded',
+          summary: 'إرفاق مستند: عقد التوريد (contract.pdf)',
+          actorUid: 'u1',
+          actorName: 'أ. فيصل',
+          createdAt: '2026-12-03T10:00:00+03:00',
+        },
+      ],
+      hearings: [
+        {
+          id: 'hr_unlogged',
+          caseId: sampleCase.id,
+          hearingDate: '2026-12-10',
+          court: 'المحكمة التجارية بالأمانة',
+          notes: 'تبادل المذكرات',
+          status: 'scheduled',
+          createdByUid: 'u1',
+          createdAt: '2026-12-05T09:00:00+03:00',
+        },
+      ],
+      appointments: [
+        {
+          id: 'apt_companion',
+          title: `جلسة: ${sampleCase.title}`,
+          appointmentType: 'hearing',
+          date: '2026-12-10',
+          caseId: sampleCase.id,
+          assignedToUid: 'u1',
+          assignedToName: 'أ. فيصل',
+          isPersonal: false,
+          reminderMinutes: 1440,
+          status: 'scheduled',
+          createdByUid: 'u1',
+          createdAt: '2026-12-05T09:00:00+03:00',
+        },
+        {
+          id: 'apt_meeting',
+          title: 'اجتماع تسوية مع الخصم',
+          appointmentType: 'meeting',
+          date: '2026-12-07',
+          startTime: '14:00',
+          location: 'مقر المكتب',
+          caseId: sampleCase.id,
+          assignedToUid: 'u1',
+          assignedToName: 'أ. فيصل',
+          isPersonal: false,
+          reminderMinutes: 60,
+          status: 'scheduled',
+          createdByUid: 'u1',
+          createdAt: '2026-12-07T08:00:00+03:00',
+        },
+      ],
+      documents: [
+        {
+          id: 'doc_already',
+          caseId: sampleCase.id,
+          title: 'عقد التوريد',
+          category: 'عقد',
+          fileName: 'contract.pdf',
+          uploadedByUid: 'u1',
+          uploadedByName: 'أ. فيصل',
+          createdAt: '2026-12-03T10:00:00+03:00',
+        },
+        {
+          id: 'doc_auto',
+          caseId: sampleCase.id,
+          title: 'كشف حساب بنكي',
+          category: 'دليل إثبات',
+          fileName: 'statement.docx',
+          uploadedByUid: 'u1',
+          uploadedByName: 'المساعد القانوني',
+          createdAt: '2026-12-04T12:00:00+03:00',
+        },
+      ],
+    });
+
+    // Legacy status code is normalized to Arabic
+    const statusEntry = entries.find((e) => e.id === 'tl_status');
+    expect(statusEntry?.category).toBe('status');
+    expect(statusEntry?.summary).toContain('قيد المرافعة');
+
+    // Linked appointment from calendar is included automatically
+    expect(entries.some((e) => e.id === 'auto_apt_apt_meeting' && e.category === 'schedule')).toBe(true);
+
+    // Already-logged document is NOT duplicated; unlogged document IS synthesized automatically
+    expect(entries.filter((e) => e.category === 'document')).toHaveLength(2);
+    expect(entries.some((e) => e.id === 'auto_doc_doc_auto')).toBe(true);
+
+    // Initial case_opened milestone synthesized when absent
+    expect(entries.some((e) => e.id === 'auto_open_case_tl_1')).toBe(true);
+
+    // Sorted newest first
+    expect(entries[0].id).toBe('auto_apt_apt_meeting');
+
+    const counts = summarizeCaseTimelineCounts(entries);
+    expect(counts.status).toBe(1);
+    expect(counts.document).toBe(2);
+    expect(counts.schedule).toBe(3); // 1 hearing + 2 calendar appointments (hearing_added not yet in timeline)
+    expect(counts.total).toBe(entries.length);
+  });
+
+  it('exports structured firm work and hearing schedules to RTL Word (.docx) tables accurately', async () => {
+    const buf = await generateLegalDocxBuffer({
+      title: 'جدول الأعمال والجلسات والمحاكم',
+      docType: 'جدول عمل وجلسات رسمي',
+      firmName: 'مكتب العدالة اليمني للمحاماة',
+      status: 'approved',
+      hideDraftBanner: true,
+      tableColumns: ['م', 'العمل / الجلسة', 'التاريخ', 'المحكمة', 'المحامي المتابع', 'الإجراء المطلوب'],
+      tableRows: [
+        [
+          '1',
+          'جلسة مرافعة ختامية',
+          '2026-12-12',
+          'المحكمة التجارية بأمانة العاصمة',
+          'أ. صالح الحداد',
+          'تقديم مذكرة الرد مع حافظة المستندات الأصلية',
+        ],
+      ],
+      version: 1,
+      content: 'ملخص جدول متابعة المكتب المعتمد.',
+      citations: [],
+    });
+
+    const extracted = await extractDocxRawText(buf.toString('base64'));
+    expect(extracted).toContain('جلسة مرافعة ختامية');
+    expect(extracted).toContain('المحكمة التجارية بأمانة العاصمة');
+    expect(extracted).toContain('أ. صالح الحداد');
+    expect(extracted).toContain('تقديم مذكرة الرد مع حافظة المستندات الأصلية');
+  });
+
+  it('tracks lastUpdatedDate on every Yemeni legislation and executes cosine similarity + hybrid RRF search fusion accurately', () => {
+    for (const law of YEMENI_LEGISLATION_LIBRARY) {
+      expect(law.lastUpdatedDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+
+    // Cosine similarity invariants
+    expect(cosineSimilarity([1, 0, 0], [1, 0, 0])).toBeCloseTo(1, 5);
+    expect(cosineSimilarity([1, 0], [0, 1])).toBeCloseTo(0, 5);
+    expect(cosineSimilarity([], [1, 2])).toBe(0);
+
+    const literalHits = searchLegalLibrary({
+      query: 'ميعاد الاستئناف',
+      mode: 'hybrid',
+      limit: 10,
+    });
+    expect(literalHits.length).toBeGreaterThan(0);
+    expect(literalHits[0].lastUpdatedDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    // Simulate semantic RAG vector hit on Civil Code art. 304 (even if literal query differs) + overlap on Procedures art. 279
+    const procedures279 = literalHits.find(
+      (r) => r.lawId === 'ye-civil-procedures-40-2002' && r.articleNumber === '279'
+    )!;
+    const pureSemanticCivil304 = searchLegalLibrary({
+      query: '',
+      articleNumber: '304',
+      lawName: 'المدني',
+      mode: 'article',
+    })[0];
+    expect(pureSemanticCivil304.lastUpdatedDate).toBe('2002-04-15');
+
+    const fused = mergeHybridSearchResults({
+      literalResults: literalHits,
+      semanticMatches: [
+        { result: procedures279, similarity: 0.89 },
+        { result: pureSemanticCivil304, similarity: 0.78 },
+      ],
+      mode: 'hybrid',
+      hasArticleFilter: false,
+      limit: 10,
+    });
+
+    const top279 = fused.find(
+      (r) => r.lawId === 'ye-civil-procedures-40-2002' && r.articleNumber === '279'
+    );
+    expect(top279?.matchSource).toBe('hybrid');
+    expect(top279?.semanticScore).toBe(89);
+
+    const surfaced304 = fused.find(
+      (r) => r.lawId === 'ye-civil-code-14-2002' && r.articleNumber === '304'
+    );
+    expect(surfaced304?.matchSource).toBe('semantic');
+    expect(surfaced304?.semanticScore).toBe(78);
+
+    // Article filter pins exact article match cleanly
+    const exactArticleFused = mergeHybridSearchResults({
+      literalResults: [pureSemanticCivil304],
+      semanticMatches: [{ result: pureSemanticCivil304, similarity: 0.78 }],
+      mode: 'hybrid',
+      hasArticleFilter: true,
+      limit: 10,
+    });
+    expect(exactArticleFused[0].matchSource).toBe('article');
+  });
 });
+

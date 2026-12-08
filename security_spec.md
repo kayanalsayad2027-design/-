@@ -1,18 +1,18 @@
 # Security Specification & Threat Model — المساعد القانوني اليمني
 
 ## 1. Data Invariants (Strict Multi-Tenant Isolation)
-1. **Strict Firm Isolation (Tenant Boundary)**: Every firm resource (`members`, `invites`, `sessions`, `clients`, `cases`, `hearings`, `tasks`, `documents`, `timeline`, `drafts`, `versions`, `customLaws`, `agentLogs`, `auditLogs`) is stored under `/firms/{firmId}/...` and is strictly readable/writable ONLY by verified active members of that exact `{firmId}` via `/firms/{firmId}/members/$(request.auth.uid)`.
+1. **Strict Firm Isolation (Tenant Boundary)**: Every firm resource (`members`, `invites`, `sessions`, `clients`, `cases`, `hearings`, `tasks`, `documents`, `timeline`, `drafts`, `versions`, `customLaws`, `customClauses`, `agentLogs`, `auditLogs`, `invoices`, `appointments`, `agentTrainings`) is stored under `/firms/{firmId}/...` and is strictly readable/writable ONLY by verified active members of that exact `{firmId}` via `/firms/{firmId}/members/$(request.auth.uid)`.
 2. **Verified Email Identity**: No write operation is permitted unless `request.auth != null && request.auth.token.email_verified == true`.
 3. **Immutable Ownership & Temporal Integrity**: `createdAt`, `createdByUid`, `uid`, `ownerUid`, and `firmId` cannot be spoofed or mutated after creation. Timestamps `createdAt` and `updatedAt` are validated against `request.time`.
 4. **Role-Based Access Control (RBAC)**:
-   - `owner`: Full firm administration, member/role management, session revocation, billing, all legal/case operations, draft approval.
-   - `partner`: Member invitations, all case/client/document/draft operations, draft approval.
-   - `lawyer`: Create/edit clients, cases, hearings, tasks, documents, drafts; approve own/assigned legal drafts.
-   - `paralegal`: Create/edit clients, tasks, hearings, draft memos (cannot approve legal drafts or manage firm roles).
+   - `owner`: Full firm administration, letterhead/logo branding, member/role management, session revocation, billing, all legal/case operations, draft approval.
+   - `partner`: Firm profile & letterhead branding, member invitations, all case/client/document/draft operations, draft approval.
+   - `lawyer`: Create/edit clients, cases, hearings, tasks, documents, drafts, custom clauses; approve own/assigned legal drafts.
+   - `paralegal`: Create/edit clients, tasks, hearings, draft memos, custom clauses (cannot approve legal drafts or manage firm roles).
    - `admin_staff`: Manage clients, hearings, and administrative tasks (cannot approve drafts or delete cases).
-   - `billing`: Read-only access to firm metadata, clients, and cases for billing; cannot alter legal drafts or case facts.
+   - `billing`: Read-only access to firm metadata, clients, and cases for billing; manage firm invoices & partial settlements; cannot alter legal drafts or case facts.
 5. **Drafts & Human-in-the-Loop Guarantee**: All AI-generated or manually created petitions (`drafts`) default to `status == 'draft'` and can only transition to `approved` by `owner`, `partner`, or `lawyer`.
-6. **Path ID & Payload Bounds**: Every document ID must match `^[a-zA-Z0-9_-]+$` and `<= 128` chars; strings and bounded arrays (`parties <= 10`, `citations <= 20`) enforce explicit size limits.
+6. **Path ID & Payload Bounds**: Every document ID must match `^[a-zA-Z0-9_-]+$` and `<= 128` chars; strings (including case `judgeName <= 150`, `followUpByName <= 150`, `requiredLawyerAction <= 500`, `nextHearingDate <= 40`, and `followUpMode` in `['lawyer', 'trainee']`), base64 logo data URIs (`<= 250000` chars, strict `data:image/(png|jpeg|jpg|webp);base64,...`), and bounded arrays (`parties <= 10`, `citations <= 20`) enforce explicit size limits.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Cross-Tenant Client Read**: User of Firm A tries `get(/firms/firmB/clients/client1)` -> `PERMISSION_DENIED`.

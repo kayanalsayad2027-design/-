@@ -1,15 +1,28 @@
-import React, { useMemo, useState } from 'react';
-import { BookOpen, Search, Plus, Sparkles, ExternalLink, AlertTriangle } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CalendarClock,
+  ExternalLink,
+  Loader2,
+  Plus,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import { YEMENI_LEGISLATION_LIBRARY } from '../data/yemeniLaws.ts';
 import { auth } from '../lib/firebase.ts';
-import { searchLegalLibrary } from '../lib/searchEngine.ts';
+import {
+  resolveLegislationLastUpdatedDate,
+  searchLegalLibrary,
+} from '../lib/searchEngine.ts';
 import { addCustomLaw, logAgentExecution } from '../services/firmService.ts';
 import {
   ROLE_PERMISSIONS,
-  type AgentExecutionResponse,
   type FirmMember,
+  type HybridSearchResponse,
   type LegislationType,
   type LegalSearchResult,
+  type SearchMatchSource,
   type YemeniLegislation,
 } from '../types/legal.ts';
 
@@ -30,6 +43,13 @@ const TYPE_LABELS: Record<LegislationType, string> = {
   amendment: 'تعديل تشريعي',
 };
 
+const MATCH_SOURCE_LABELS: Record<SearchMatchSource, string> = {
+  hybrid: 'تطابق هجين (دلالي RAG + حرفي)',
+  semantic: 'تطابق دلالي (RAG)',
+  literal: 'تطابق حرفي في النص',
+  article: 'تطابق برقم المادة',
+};
+
 export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
   firmId,
   currentMember,
@@ -47,9 +67,12 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
 
   const [selectedCitation, setSelectedCitation] = useState<LegalSearchResult | null>(null);
   const [selectedLawId, setSelectedLawId] = useState<string | null>(null);
-  const [ragResponse, setRagResponse] = useState<AgentExecutionResponse | null>(null);
+
+  const [hybridResponse, setHybridResponse] = useState<HybridSearchResponse | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [ragLoading, setRagLoading] = useState(false);
   const [ragError, setRagError] = useState('');
+  const activeRequestIdRef = useRef(0);
 
   // Custom Law Add Form
   const [showAddLaw, setShowAddLaw] = useState(false);
@@ -96,7 +119,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
     [customLaws]
   );
 
-  const results = useMemo(() => {
+  const localResults = useMemo(() => {
     return searchLegalLibrary({
       query: queryText,
       articleNumber,
@@ -109,45 +132,115 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
     });
   }, [queryText, articleNumber, lawName, typeFilter, statusFilter, mode, customLaws]);
 
-  const handleRunRagQuery = async () => {
-    if (!queryText.trim()) {
-      setRagError('أدخل سؤالاً أو موضوعاً قانونياً لتشغيل التحليل المرجعي عبر RAG.');
+  const executeHybridSearch = async (options?: {
+    overrideMode?: 'hybrid' | 'literal' | 'semantic' | 'article';
+    includeRagSummary?: boolean;
+  }) => {
+    const targetMode = options?.overrideMode ?? mode;
+    const includeRagSummary = Boolean(options?.includeRagSummary);
+    const trimmedQuery = queryText.trim();
+
+    if (includeRagSummary && !trimmedQuery) {
+      setRagError('أدخل سؤالاً أو موضوعاً قانونياً لتشغيل البحث الدلالي والتحليل عبر RAG.');
       return;
     }
-    setRagLoading(true);
+
+    if (!trimmedQuery && !includeRagSummary) {
+      setHybridResponse(null);
+      setRagError('');
+      return;
+    }
+
+    const requestId = ++activeRequestIdRef.current;
     setRagError('');
+    if (includeRagSummary) {
+      setRagLoading(true);
+    } else {
+      setSearchLoading(true);
+    }
+
     try {
       const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/agents/execute', {
+      const resp = await fetch('/api/library/hybrid-search', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          agentId: 'research',
-          prompt: queryText.trim(),
+          query: trimmedQuery,
+          articleNumber: articleNumber.trim(),
+          lawName: lawName.trim(),
+          legislationType: typeFilter,
+          verificationStatus: statusFilter,
+          mode: targetMode,
           customLaws,
+          limit: 30,
+          includeRagSummary,
         }),
       });
-      const data = (await resp.json()) as AgentExecutionResponse & { error?: string };
+
+      const data = (await resp.json()) as HybridSearchResponse & { error?: string };
       if (!resp.ok) {
-        throw new Error(data.error || 'تعذر تنفيذ البحث الدلالي عبر RAG.');
+        throw new Error(data.error || 'تعذر تنفيذ البحث الهجين عبر محرك RAG.');
       }
-      setRagResponse(data);
-      await logAgentExecution(firmId, {
-        agentName: 'research',
-        promptSummary: queryText.trim().slice(0, 200),
-        outputSummary: data.summary.slice(0, 400),
-        status: 'completed',
-        actorUid: currentMember.uid,
-      });
+
+      if (requestId !== activeRequestIdRef.current) return;
+      setHybridResponse(data);
+      if (data.results.length > 0 && !selectedCitation) {
+        setSelectedCitation(data.results[0]);
+      }
+
+      if (includeRagSummary && data.ragAnswer) {
+        await logAgentExecution(firmId, {
+          agentName: 'research',
+          promptSummary: trimmedQuery.slice(0, 200),
+          outputSummary: data.ragAnswer.summary.slice(0, 400),
+          status: 'completed',
+          actorUid: currentMember.uid,
+        });
+      }
     } catch (err) {
-      setRagError(err instanceof Error ? err.message : 'تعذر تشغيل تحليل RAG.');
+      if (requestId !== activeRequestIdRef.current) return;
+      setRagError(err instanceof Error ? err.message : 'تعذر تشغيل محرك البحث الهجين.');
     } finally {
-      setRagLoading(false);
+      if (requestId === activeRequestIdRef.current) {
+        setSearchLoading(false);
+        setRagLoading(false);
+      }
     }
   };
+
+  const handleSearchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mode === 'literal' || mode === 'article') {
+      setHybridResponse(null);
+      setRagError('');
+      return;
+    }
+    await executeHybridSearch({ overrideMode: mode, includeRagSummary: false });
+  };
+
+  const handleModeChange = (nextMode: 'hybrid' | 'literal' | 'semantic' | 'article') => {
+    setMode(nextMode);
+    setRagError('');
+    if (nextMode === 'literal' || nextMode === 'article' || !queryText.trim()) {
+      setHybridResponse(null);
+      return;
+    }
+    void executeHybridSearch({ overrideMode: nextMode, includeRagSummary: false });
+  };
+
+  const results = useMemo(() => {
+    if (
+      hybridResponse &&
+      (mode === 'hybrid' || mode === 'semantic') &&
+      queryText.trim().length > 0
+    ) {
+      return hybridResponse.results;
+    }
+    return localResults;
+  }, [hybridResponse, localResults, mode, queryText]);
 
   const handleSaveCustomLaw = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -190,10 +283,11 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-            المكتبة القانونية اليمنية ومحرك البحث الهجين (RAG)
+            المكتبة القانونية اليمنية ومحرك البحث الهجين (RAG + الحرفي)
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {allLegislation.length} تشريعاً موثقاً · يظهر مصدر النشر وتاريخ النسخة وحالة التحقق لكل مادة
+            {allLegislation.length} تشريعاً موثقاً · يجمع بين البحث الدلالي عبر RAG والبحث الحرفي
+            برقم المادة واسم القانون مع تاريخ آخر تحديث لكل نص
           </p>
         </div>
         {perms.canRunAiAgents && (
@@ -213,7 +307,9 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
           onSubmit={handleSaveCustomLaw}
           className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl p-6 space-y-4"
         >
-          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">إضافة نص تشريعي أو مبدأ قضائي للمكتب</h2>
+          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            إضافة نص تشريعي أو مبدأ قضائي للمكتب
+          </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <input
               type="text"
@@ -271,7 +367,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
             type="text"
             value={newPubDate}
             onChange={(e) => setNewPubDate(e.target.value)}
-            placeholder="تاريخ النشر / النفاذ (YYYY-MM-DD)"
+            placeholder="تاريخ النشر / آخر تحديث للنص (YYYY-MM-DD)"
             className="w-full px-3 py-2 text-xs font-mono-num bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 border border-slate-300 dark:border-slate-700 rounded-lg"
           />
 
@@ -294,7 +390,9 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
               {attachedFileName && (
                 <div className="flex items-center gap-2 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900/60">
                   <span>تم إرفاق: {attachedFileName}</span>
-                  <span className="font-mono-num text-[10px]">({Math.round(attachedFileSize / 1024)} KB)</span>
+                  <span className="font-mono-num text-[10px]">
+                    ({Math.round(attachedFileSize / 1024)} KB)
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
@@ -339,15 +437,24 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
       )}
 
       {/* Search & Filters Console */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+      <form
+        onSubmit={handleSearchSubmit}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+      >
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-6 relative">
+          <div className="md:col-span-5 relative">
             <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-              placeholder="ابحث بالنص الحرفي أو موضوع النزاع (مثل: ميعاد الاستئناف، فصل تعسفي، بطلان التحكيم)..."
+              onChange={(e) => {
+                const val = e.target.value;
+                setQueryText(val);
+                if (!val.trim()) {
+                  setHybridResponse(null);
+                }
+              }}
+              placeholder="ابحث دلالياً أو حرفياً (مثال: ميعاد الطعن، مسؤولية تقصيرية، فصل تعسفي)..."
               className="w-full pr-9 pl-3 py-2.5 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 border border-slate-300 dark:border-slate-700 rounded-lg"
             />
           </div>
@@ -369,15 +476,36 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
               className="w-full px-3 py-2.5 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 border border-slate-300 dark:border-slate-700 rounded-lg"
             />
           </div>
-          <div className="md:col-span-2">
+          <div className="md:col-span-3 flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={searchLoading || ragLoading}
+              className="flex-1 py-2.5 px-3 text-xs font-medium bg-slate-900 dark:bg-slate-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-slate-600 disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap"
+            >
+              {searchLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Search className="w-3.5 h-3.5" />
+              )}
+              <span>{searchLoading ? 'جارٍ البحث...' : 'بحث'}</span>
+            </button>
             {perms.canRunAiAgents && (
               <button
                 type="button"
-                disabled={ragLoading}
-                onClick={handleRunRagQuery}
-                className="w-full py-2.5 px-3 text-xs font-medium bg-amber-800 dark:bg-amber-600 text-white rounded-lg hover:bg-amber-900 dark:hover:bg-amber-500 disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap"
+                disabled={ragLoading || searchLoading}
+                onClick={() =>
+                  executeHybridSearch({
+                    overrideMode: mode === 'literal' || mode === 'article' ? 'hybrid' : mode,
+                    includeRagSummary: true,
+                  })
+                }
+                className="flex-1 py-2.5 px-3 text-xs font-medium bg-amber-800 dark:bg-amber-600 text-white rounded-lg hover:bg-amber-900 dark:hover:bg-amber-500 disabled:opacity-60 flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                {ragLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
                 <span>{ragLoading ? 'جارٍ التحليل...' : 'تحليل RAG'}</span>
               </button>
             )}
@@ -385,17 +513,17 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
             {[
-              { id: 'hybrid', label: 'بحث هجين' },
+              { id: 'hybrid', label: 'بحث هجين (RAG + حرفي)' },
               { id: 'literal', label: 'نص حرفي' },
-              { id: 'semantic', label: 'دلالي' },
+              { id: 'semantic', label: 'دلالي (RAG)' },
               { id: 'article', label: 'برقم المادة' },
             ].map((m) => (
               <button
                 key={m.id}
                 type="button"
-                onClick={() => setMode(m.id as typeof mode)}
+                onClick={() => handleModeChange(m.id as typeof mode)}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   mode === m.id
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
@@ -428,7 +556,29 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
             <option value="needs_review">تحتاج مطابقة الجريدة الرسمية</option>
           </select>
         </div>
-      </div>
+
+        {(searchLoading || hybridResponse?.searchMeta) && (
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            {searchLoading ? (
+              <span>
+                جارٍ تشغيل محرك البحث الهجين عبر متجهات RAG الدلالية والتطابق الحرفي...
+              </span>
+            ) : hybridResponse ? (
+              <span>
+                {hybridResponse.searchMeta.semanticUsed
+                  ? `نتائج البحث الهجين: دمج التطابق الدلالي (RAG: ${hybridResponse.searchMeta.embeddingModel}) مع التطابق الحرفي`
+                  : 'نتائج التصفية الحرفية والمباشرة'}{' '}
+                ·{' '}
+                <span className="font-mono-num">{hybridResponse.results.length}</span> نتيجة من{' '}
+                <span className="font-mono-num">
+                  {hybridResponse.searchMeta.totalIndexedArticles}
+                </span>{' '}
+                مادة · <span className="font-mono-num">{hybridResponse.searchMeta.latencyMs}</span>ms
+              </span>
+            ) : null}
+          </div>
+        )}
+      </form>
 
       {ragError && (
         <div className="p-3 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 rounded-lg">
@@ -437,7 +587,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
       )}
 
       {/* RAG Grounded AI Answer */}
-      {ragResponse && (
+      {hybridResponse?.ragAnswer && (
         <div className="bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700/70 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -446,25 +596,28 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
             <span className="text-xs text-amber-800 dark:text-amber-400">مسودة استرشادية للمحامي</span>
           </div>
           <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-            {String(ragResponse.structuredOutput.detailedResult || ragResponse.summary)}
+            {hybridResponse.ragAnswer.detailedResult || hybridResponse.ragAnswer.summary}
           </p>
-          {ragResponse.warnings.length > 0 && (
+          {hybridResponse.ragAnswer.warnings.length > 0 && (
             <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg space-y-1">
-              {ragResponse.warnings.map((w, idx) => (
-                <p key={idx} className="text-xs text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
+              {hybridResponse.ragAnswer.warnings.map((w, idx) => (
+                <p
+                  key={idx}
+                  className="text-xs text-amber-900 dark:text-amber-300 flex items-center gap-1.5"
+                >
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   <span>{w}</span>
                 </p>
               ))}
             </div>
           )}
-          {ragResponse.citations.length > 0 && (
+          {hybridResponse.results.length > 0 && (
             <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 المراجع المسترجعة القابلة للفتح والتحقق:
               </p>
               <div className="flex flex-wrap gap-2">
-                {ragResponse.citations.map((cit) => (
+                {hybridResponse.results.slice(0, 8).map((cit) => (
                   <button
                     key={`${cit.lawId}-${cit.articleNumber}`}
                     type="button"
@@ -473,7 +626,8 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                   >
                     <ExternalLink className="w-3 h-3" />
                     <span>
-                      {cit.lawTitle} — المادة ({cit.articleNumber})
+                      {cit.lawTitle} — المادة (<span className="font-mono-num">{cit.articleNumber}</span>) · آخر تحديث:{' '}
+                      <span className="font-mono-num">{cit.lastUpdatedDate}</span>
                     </span>
                   </button>
                 ))}
@@ -486,7 +640,9 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
       {/* Browse by Legislation Strip */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100">تصفح القوانين والتشريعات الموثقة ({allLegislation.length})</h2>
+          <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+            تصفح القوانين والتشريعات الموثقة ({allLegislation.length})
+          </h2>
           {selectedLawId && (
             <button
               type="button"
@@ -503,6 +659,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
         <div className="flex flex-wrap gap-2">
           {allLegislation.map((law) => {
             const active = selectedLawId === law.id;
+            const lastUpdated = resolveLegislationLastUpdatedDate(law);
             return (
               <button
                 key={law.id}
@@ -514,7 +671,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                   } else {
                     setSelectedLawId(law.id);
                     setLawName(law.title);
-                    setMode('hybrid');
+                    setHybridResponse(null);
                     if (law.articles[0]) {
                       setSelectedCitation({
                         lawId: law.id,
@@ -527,6 +684,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                         effectiveDate: law.effectiveDate,
                         verificationStatus: law.verificationStatus,
                         versionDate: law.versionDate,
+                        lastUpdatedDate: lastUpdated,
                         amendmentsNote: law.amendmentsNote,
                         articleNumber: law.articles[0].articleNumber,
                         chapter: law.articles[0].chapter,
@@ -536,13 +694,24 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                     }
                   }
                 }}
-                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors whitespace-nowrap ${
+                className={`px-3 py-2 text-right rounded-lg border transition-colors ${
                   active
                     ? 'bg-slate-900 dark:bg-amber-700 text-white border-slate-900 dark:border-amber-600'
                     : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
-                {law.title} ({law.articles.length} مادة)
+                <div className="text-xs font-medium whitespace-nowrap">
+                  {law.title} (<span className="font-mono-num">{law.articles.length}</span> مادة)
+                </div>
+                <div
+                  className={`text-[10px] mt-0.5 flex items-center gap-1 ${
+                    active ? 'text-slate-200 dark:text-amber-100' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <CalendarClock className="w-3 h-3 shrink-0" />
+                  <span>آخر تحديث:</span>
+                  <span className="font-mono-num">{lastUpdated}</span>
+                </div>
               </button>
             );
           })}
@@ -577,7 +746,10 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span>
                     {TYPE_LABELS[r.legislationType]} · رقم ({r.lawNumber}) لسنة{' '}
-                    <span className="font-mono-num">{r.year}</span>
+                    <span className="font-mono-num">{r.year}</span> · آخر تحديث:{' '}
+                    <span className="font-mono-num text-slate-700 dark:text-slate-300">
+                      {r.lastUpdatedDate}
+                    </span>
                   </span>
                   <span
                     className={
@@ -594,7 +766,23 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   {r.lawTitle} — المادة (<span className="font-mono-num">{r.articleNumber}</span>)
                 </h3>
-                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">{r.text}</p>
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
+                  {r.text}
+                </p>
+                {(queryText.trim() || articleNumber.trim() || r.semanticScore !== undefined) &&
+                  r.matchSource && (
+                    <div className="pt-1 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+                      <span>{MATCH_SOURCE_LABELS[r.matchSource]}</span>
+                      {typeof r.semanticScore === 'number' && (
+                        <span>
+                          · التشابه الدلالي:{' '}
+                          <span className="font-mono-num text-amber-800 dark:text-amber-400">
+                            {r.semanticScore}%
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
               </div>
             ))
           )}
@@ -607,13 +795,17 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
               <div className="pb-3 border-b border-slate-200 dark:border-slate-800 space-y-1">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {TYPE_LABELS[selectedCitation.legislationType]} · قانون رقم{' '}
-                  {selectedCitation.lawNumber} لسنة {selectedCitation.year}
+                  {selectedCitation.lawNumber} لسنة{' '}
+                  <span className="font-mono-num">{selectedCitation.year}</span>
                 </p>
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  {selectedCitation.lawTitle} — المادة ({selectedCitation.articleNumber})
+                  {selectedCitation.lawTitle} — المادة (
+                  <span className="font-mono-num">{selectedCitation.articleNumber}</span>)
                 </h3>
                 {selectedCitation.chapter && (
-                  <p className="text-xs text-slate-600 dark:text-slate-400">{selectedCitation.chapter}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {selectedCitation.chapter}
+                  </p>
                 )}
               </div>
 
@@ -622,6 +814,12 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
               </div>
 
               <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                <p>
+                  <strong>تاريخ آخر تحديث للنص:</strong>{' '}
+                  <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
+                    {selectedCitation.lastUpdatedDate}
+                  </span>
+                </p>
                 <p>
                   <strong>مصدر النشر:</strong> {selectedCitation.source}
                 </p>
@@ -679,7 +877,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
                 type="button"
                 onClick={() =>
                   onInsertCitationToEditor(
-                    `المادة (${selectedCitation.articleNumber}) من ${selectedCitation.lawTitle} رقم (${selectedCitation.lawNumber}) لسنة ${selectedCitation.year}م: "${selectedCitation.text}" [المصدر: ${selectedCitation.source}]`
+                    `المادة (${selectedCitation.articleNumber}) من ${selectedCitation.lawTitle} رقم (${selectedCitation.lawNumber}) لسنة ${selectedCitation.year}م (آخر تحديث: ${selectedCitation.lastUpdatedDate}): "${selectedCitation.text}" [المصدر: ${selectedCitation.source}]`
                   )
                 }
                 className="w-full py-2.5 px-4 text-xs font-medium bg-slate-900 dark:bg-amber-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-amber-600 flex items-center justify-center gap-2"
@@ -690,7 +888,7 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
             </div>
           ) : (
             <div className="py-16 text-center text-xs text-slate-500 dark:text-slate-400">
-              اختر أي مادة قانونية لعرض نصها الأصلي الكامل، مصدر النشر، التعديلات، وتاريخ التحقق.
+              اختر أي مادة قانونية لعرض نصها الأصلي الكامل، مصدر النشر، التعديلات، وتاريخ آخر تحديث.
             </div>
           )}
         </div>

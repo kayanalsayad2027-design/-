@@ -459,7 +459,8 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
             googleCalendarEventId: gEventId || undefined,
             createdByUid: currentMember.uid,
           },
-          currentMember.email
+          currentMember.email,
+          { actorUid: currentMember.uid, actorName: currentMember.displayName }
         );
 
         setSelectedDate(formDate);
@@ -549,9 +550,10 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
           status: h.status === 'completed' ? 'completed' : 'scheduled',
           googleCalendarEventId: created.id,
           createdByUid: currentMember.uid,
-        },
-        currentMember.email
-      );
+          },
+          currentMember.email,
+          { actorUid: currentMember.uid, actorName: currentMember.displayName }
+        );
 
       await onRefresh();
       await loadGoogleMonth();
@@ -752,9 +754,10 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
           status: 'scheduled',
           googleCalendarEventId: googleEventId || undefined,
           createdByUid: currentMember.uid,
-        },
-        currentMember.email
-      );
+          },
+          currentMember.email,
+          { actorUid: currentMember.uid, actorName: currentMember.displayName }
+        );
 
       setSelectedDate(deadlineCalc.dueDate);
       setCursorMonth(

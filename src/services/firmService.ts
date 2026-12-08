@@ -14,29 +14,38 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
-import type {
-  AgentLog,
-  AgentTrainingEntry,
-  AuditLog,
-  CaseDocument,
-  CaseHearing,
-  CaseStatus,
-  CaseTask,
-  ClientRecord,
-  DeviceSession,
-  DraftVersion,
-  Firm,
-  FirmInvite,
-  FirmMember,
-  FirmRole,
-  InvoiceStatus,
-  LegalAppointment,
-  LegalCase,
-  LegalDraft,
-  LegalInvoice,
-  TimelineEvent,
-  UserProfile,
-  YemeniLegislation,
+import {
+  APPOINTMENT_TYPE_LABELS_AR,
+  CASE_STATUS_LABELS_AR,
+  type AgentLog,
+  type AgentTrainingEntry,
+  type AuditLog,
+  type CaseDocument,
+  type CaseHearing,
+  type CaseStatus,
+  type CaseTask,
+  type ClientRecord,
+  type CustomClause,
+  type DeviceSession,
+  type DraftVersion,
+  type Firm,
+  type FirmInvite,
+  type FirmMember,
+  type FirmRole,
+  type FirmWorkRule,
+  type FirmWorkScheduleItem,
+  type InvoiceStatus,
+  type LegalAppointment,
+  type LegalCase,
+  type LegalDraft,
+  type LegalInvoice,
+  type TimelineEvent,
+  type TraineeMessage,
+  type TraineeWorkItem,
+  type TraineeWorkStatus,
+  type UserProfile,
+  type WorkScheduleStatus,
+  type YemeniLegislation,
 } from '../types/legal.ts';
 
 export function makeId(prefix = 'id'): string {
@@ -165,6 +174,62 @@ export async function getFirmDetails(firmId: string): Promise<Firm | null> {
     return snap.exists() ? (snap.data() as Firm) : null;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function updateFirmProfileAndLetterhead(
+  firmId: string,
+  updates: Partial<
+    Pick<
+      Firm,
+      | 'name'
+      | 'licenseNumber'
+      | 'city'
+      | 'address'
+      | 'phone'
+      | 'letterheadSubtitle'
+      | 'letterheadFooterNote'
+      | 'letterheadStampText'
+      | 'letterheadLogoBase64'
+    >
+  >,
+  actorUid: string,
+  actorEmail: string
+): Promise<void> {
+  const path = `firms/${firmId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.name === 'string') payload.name = updates.name.trim().slice(0, 200);
+    if (typeof updates.licenseNumber === 'string') payload.licenseNumber = updates.licenseNumber.trim().slice(0, 80);
+    if (typeof updates.city === 'string') payload.city = updates.city.trim().slice(0, 80);
+    if (typeof updates.address === 'string') payload.address = updates.address.trim().slice(0, 300);
+    if (typeof updates.phone === 'string') payload.phone = updates.phone.trim().slice(0, 40);
+    if (typeof updates.letterheadSubtitle === 'string') {
+      payload.letterheadSubtitle = updates.letterheadSubtitle.trim().slice(0, 250);
+    }
+    if (typeof updates.letterheadFooterNote === 'string') {
+      payload.letterheadFooterNote = updates.letterheadFooterNote.trim().slice(0, 350);
+    }
+    if (typeof updates.letterheadStampText === 'string') {
+      payload.letterheadStampText = updates.letterheadStampText.trim().slice(0, 180);
+    }
+    if (typeof updates.letterheadLogoBase64 === 'string') {
+      payload.letterheadLogoBase64 = updates.letterheadLogoBase64.trim().slice(0, 250_000);
+    }
+
+    await updateDoc(doc(db, 'firms', firmId), payload);
+    await logAudit(firmId, {
+      action: 'FIRM_PROFILE_UPDATED',
+      resourceType: 'firm',
+      resourceId: firmId,
+      actorUid,
+      actorEmail,
+      details: 'تحديث بيانات المكتب وإعدادات الترويسة والشعار السحابية',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -477,17 +542,36 @@ export async function saveCase(
   firmId: string,
   legalCase: Omit<LegalCase, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
   actorName: string,
-  actorEmail: string
+  actorEmail: string,
+  previousStatus?: CaseStatus
 ): Promise<LegalCase> {
   const isNew = !legalCase.id;
   const id = legalCase.id || makeId('case');
   const path = `firms/${firmId}/cases/${id}`;
+  const cleanFollowUpMode = legalCase.followUpMode === 'trainee' ? 'trainee' : 'lawyer';
+  const cleanJudgeName = (legalCase.judgeName ?? '').trim().slice(0, 150);
+  const cleanFollowUpByUid = (legalCase.followUpByUid ?? '').trim().slice(0, 128);
+  const cleanFollowUpByName = (legalCase.followUpByName ?? legalCase.leadLawyerName).trim().slice(0, 150);
+  const cleanRequiredAction = (legalCase.requiredLawyerAction ?? '').trim().slice(0, 500);
+  const cleanNextHearingDate = (legalCase.nextHearingDate ?? '').trim().slice(0, 40);
+  const cleanParties = (legalCase.parties || []).map((p) => p.trim()).filter(Boolean).slice(0, 10);
+  const cleanTags = (legalCase.tags || []).map((t) => t.trim()).filter(Boolean).slice(0, 10);
+
   try {
     if (isNew) {
       const docData: LegalCase = {
         ...legalCase,
         id,
-        parties: (legalCase.parties || []).slice(0, 10),
+        circuit: (legalCase.circuit ?? '').trim().slice(0, 150),
+        judgeName: cleanJudgeName,
+        parties: cleanParties,
+        tags: cleanTags,
+        followUpMode: cleanFollowUpMode,
+        followUpByUid: cleanFollowUpByUid,
+        followUpByName: cleanFollowUpByName,
+        requiredLawyerAction: cleanRequiredAction,
+        nextHearingDate: cleanNextHearingDate,
+        factsSummary: (legalCase.factsSummary ?? '').trim().slice(0, 20000),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -519,27 +603,112 @@ export async function saveCase(
         title: legalCase.title,
         caseType: legalCase.caseType,
         court: legalCase.court,
-        circuit: legalCase.circuit ?? '',
-        parties: (legalCase.parties || []).slice(0, 10),
+        circuit: (legalCase.circuit ?? '').trim().slice(0, 150),
+        judgeName: cleanJudgeName,
+        parties: cleanParties,
+        tags: cleanTags,
         clientId: legalCase.clientId,
         clientName: legalCase.clientName,
         leadLawyerUid: legalCase.leadLawyerUid,
         leadLawyerName: legalCase.leadLawyerName,
+        followUpMode: cleanFollowUpMode,
+        followUpByUid: cleanFollowUpByUid,
+        followUpByName: cleanFollowUpByName,
+        requiredLawyerAction: cleanRequiredAction,
+        nextHearingDate: cleanNextHearingDate,
         registrationDate: legalCase.registrationDate,
         status: legalCase.status,
-        factsSummary: legalCase.factsSummary ?? '',
+        factsSummary: (legalCase.factsSummary ?? '').trim().slice(0, 20000),
         updatedAt: serverTimestamp(),
       });
       await addTimelineEvent(firmId, id, {
         eventType: 'case_updated',
-        summary: `تحديث بيانات القضية (${legalCase.status})`,
+        summary: `تحديث بيانات القضية (${CASE_STATUS_LABELS_AR[legalCase.status]})`,
         actorUid: legalCase.createdByUid,
         actorName,
       });
-      return { ...legalCase, id } as LegalCase;
+      if (previousStatus && previousStatus !== legalCase.status) {
+        await addTimelineEvent(firmId, id, {
+          eventType: 'status_changed',
+          summary: `تغيير حالة القضية من «${CASE_STATUS_LABELS_AR[previousStatus]}» إلى «${CASE_STATUS_LABELS_AR[legalCase.status]}»`,
+          actorUid: legalCase.createdByUid,
+          actorName,
+        });
+      }
+      return {
+        ...legalCase,
+        id,
+        judgeName: cleanJudgeName,
+        parties: cleanParties,
+        followUpMode: cleanFollowUpMode,
+        followUpByUid: cleanFollowUpByUid,
+        followUpByName: cleanFollowUpByName,
+        requiredLawyerAction: cleanRequiredAction,
+        nextHearingDate: cleanNextHearingDate,
+      } as LegalCase;
     }
   } catch (err) {
     handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCaseTracking(
+  firmId: string,
+  caseId: string,
+  updates: {
+    followUpMode: 'lawyer' | 'trainee';
+    followUpByUid?: string;
+    followUpByName: string;
+    judgeName?: string;
+    requiredLawyerAction?: string;
+    nextHearingDate?: string;
+    parties?: string[];
+    status?: CaseStatus;
+  },
+  actorUid: string,
+  actorName: string,
+  previousStatus?: CaseStatus
+): Promise<void> {
+  const path = `firms/${firmId}/cases/${caseId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      followUpMode: updates.followUpMode === 'trainee' ? 'trainee' : 'lawyer',
+      followUpByUid: (updates.followUpByUid ?? '').trim().slice(0, 128),
+      followUpByName: updates.followUpByName.trim().slice(0, 150),
+      judgeName: (updates.judgeName ?? '').trim().slice(0, 150),
+      requiredLawyerAction: (updates.requiredLawyerAction ?? '').trim().slice(0, 500),
+      nextHearingDate: (updates.nextHearingDate ?? '').trim().slice(0, 40),
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.parties !== undefined) {
+      payload.parties = updates.parties.map((p) => p.trim()).filter(Boolean).slice(0, 10);
+    }
+    if (updates.status !== undefined) {
+      payload.status = updates.status;
+    }
+    await updateDoc(doc(db, 'firms', firmId, 'cases', caseId), payload);
+    await addTimelineEvent(firmId, caseId, {
+      eventType: 'tracking_updated',
+      summary: `تحديث متابعة القضية (${
+        updates.followUpMode === 'trainee' ? 'متدرب' : 'المحامي'
+      }: ${updates.followUpByName.trim() || '—'}${
+        updates.requiredLawyerAction?.trim()
+          ? ` · الإجراء: ${updates.requiredLawyerAction.trim().slice(0, 80)}`
+          : ''
+      })`,
+      actorUid,
+      actorName,
+    });
+    if (updates.status && previousStatus && updates.status !== previousStatus) {
+      await addTimelineEvent(firmId, caseId, {
+        eventType: 'status_changed',
+        summary: `تغيير حالة القضية من «${CASE_STATUS_LABELS_AR[previousStatus]}» إلى «${CASE_STATUS_LABELS_AR[updates.status]}»`,
+        actorUid,
+        actorName,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -548,7 +717,8 @@ export async function updateCaseStatus(
   caseId: string,
   status: CaseStatus,
   actorUid: string,
-  actorName: string
+  actorName: string,
+  previousStatus?: CaseStatus
 ): Promise<void> {
   const path = `firms/${firmId}/cases/${caseId}`;
   try {
@@ -556,9 +726,14 @@ export async function updateCaseStatus(
       status,
       updatedAt: serverTimestamp(),
     });
+    const nextLabel = CASE_STATUS_LABELS_AR[status] || status;
+    const summary =
+      previousStatus && previousStatus !== status
+        ? `تغيير حالة القضية من «${CASE_STATUS_LABELS_AR[previousStatus] || previousStatus}» إلى «${nextLabel}»`
+        : `تغيير حالة القضية إلى: ${nextLabel}`;
     await addTimelineEvent(firmId, caseId, {
       eventType: 'status_changed',
-      summary: `تغيير حالة القضية إلى: ${status}`,
+      summary,
       actorUid,
       actorName,
     });
@@ -638,12 +813,67 @@ export async function updateCaseHearingStatus(
   firmId: string,
   caseId: string,
   hearingId: string,
-  status: CaseHearing['status']
+  status: CaseHearing['status'],
+  hearingDate?: string,
+  actorUid?: string,
+  actorName?: string
 ): Promise<void> {
   const path = `firms/${firmId}/cases/${caseId}/hearings/${hearingId}`;
   try {
     await updateDoc(doc(db, 'firms', firmId, 'cases', caseId, 'hearings', hearingId), {
       status,
+    });
+    if (actorUid && actorName) {
+      const statusAr =
+        status === 'scheduled' ? 'مجدولة' : status === 'completed' ? 'منعقدة' : 'مؤجلة';
+      await addTimelineEvent(firmId, caseId, {
+        eventType: 'hearing_status_changed',
+        summary: `تغيير حالة الجلسة${hearingDate ? ` (${hearingDate})` : ''} إلى: ${statusAr}`,
+        actorUid,
+        actorName,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCaseHearing(
+  firmId: string,
+  caseId: string,
+  hearingId: string,
+  updates: {
+    hearingDate: string;
+    court?: string;
+    circuit?: string;
+    notes?: string;
+    nextAction?: string;
+    status: CaseHearing['status'];
+  },
+  actorUid: string,
+  actorName: string
+): Promise<void> {
+  const path = `firms/${firmId}/cases/${caseId}/hearings/${hearingId}`;
+  try {
+    await updateDoc(doc(db, 'firms', firmId, 'cases', caseId, 'hearings', hearingId), {
+      hearingDate: updates.hearingDate.trim().slice(0, 40),
+      court: (updates.court ?? '').trim().slice(0, 150),
+      circuit: (updates.circuit ?? '').trim().slice(0, 150),
+      notes: (updates.notes ?? '').trim().slice(0, 4000),
+      nextAction: (updates.nextAction ?? '').trim().slice(0, 500),
+      status: updates.status,
+    });
+    await addTimelineEvent(firmId, caseId, {
+      eventType: 'hearing_updated',
+      summary: `تعديل حركة الجلسة (${updates.hearingDate}) — الحالة: ${
+        updates.status === 'scheduled'
+          ? 'مجدولة'
+          : updates.status === 'completed'
+          ? 'منعقدة'
+          : 'مؤجلة'
+      }`,
+      actorUid,
+      actorName,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -679,11 +909,49 @@ export async function addCaseTask(
   }
 }
 
+export async function updateCaseTask(
+  firmId: string,
+  caseId: string,
+  taskId: string,
+  updates: {
+    title: string;
+    assigneeName?: string;
+    dueDate?: string;
+    priority: CaseTask['priority'];
+    status: CaseTask['status'];
+  },
+  actorUid: string,
+  actorName: string
+): Promise<void> {
+  const path = `firms/${firmId}/cases/${caseId}/tasks/${taskId}`;
+  try {
+    await updateDoc(doc(db, 'firms', firmId, 'cases', caseId, 'tasks', taskId), {
+      title: updates.title.trim().slice(0, 250),
+      assigneeName: (updates.assigneeName ?? '').trim().slice(0, 150),
+      dueDate: (updates.dueDate ?? '').trim().slice(0, 40),
+      priority: updates.priority,
+      status: updates.status,
+      updatedAt: serverTimestamp(),
+    });
+    await addTimelineEvent(firmId, caseId, {
+      eventType: 'task_updated',
+      summary: `تعديل المهمة: ${updates.title.trim().slice(0, 120)}`,
+      actorUid,
+      actorName,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function toggleCaseTaskStatus(
   firmId: string,
   caseId: string,
   taskId: string,
-  status: CaseTask['status']
+  status: CaseTask['status'],
+  taskTitle?: string,
+  actorUid?: string,
+  actorName?: string
 ): Promise<void> {
   const path = `firms/${firmId}/cases/${caseId}/tasks/${taskId}`;
   try {
@@ -691,6 +959,20 @@ export async function toggleCaseTaskStatus(
       status,
       updatedAt: serverTimestamp(),
     });
+    if (actorUid && actorName) {
+      const taskStatusAr =
+        status === 'completed'
+          ? 'مكتملة'
+          : status === 'in_progress'
+          ? 'قيد التنفيذ'
+          : 'قيد الانتظار';
+      await addTimelineEvent(firmId, caseId, {
+        eventType: 'task_status_changed',
+        summary: `تحديث حالة المهمة${taskTitle ? ` (${taskTitle.slice(0, 80)})` : ''} إلى: ${taskStatusAr}`,
+        actorUid,
+        actorName,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -720,6 +1002,62 @@ export async function addCaseDocument(
     return data;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCaseDocument(
+  firmId: string,
+  caseId: string,
+  docId: string,
+  updates: {
+    title: string;
+    category: string;
+    fileName: string;
+    mimeType?: string;
+    extractedText?: string;
+  },
+  actorUid: string,
+  actorName: string
+): Promise<void> {
+  const path = `firms/${firmId}/cases/${caseId}/documents/${docId}`;
+  try {
+    await updateDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId), {
+      title: updates.title.trim().slice(0, 250),
+      category: updates.category.trim().slice(0, 80) || 'مستند',
+      fileName: updates.fileName.trim().slice(0, 250) || 'document.txt',
+      mimeType: (updates.mimeType ?? 'text/plain').trim().slice(0, 120),
+      extractedText: (updates.extractedText ?? '').trim().slice(0, 50000),
+    });
+    await addTimelineEvent(firmId, caseId, {
+      eventType: 'document_updated',
+      summary: `تعديل ملف/مستند القضية: ${updates.title.trim().slice(0, 120)} (${updates.fileName.trim()})`,
+      actorUid,
+      actorName,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCaseDocument(
+  firmId: string,
+  caseId: string,
+  docId: string,
+  docTitle: string,
+  actorUid: string,
+  actorName: string
+): Promise<void> {
+  const path = `firms/${firmId}/cases/${caseId}/documents/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId));
+    await addTimelineEvent(firmId, caseId, {
+      eventType: 'document_deleted',
+      summary: `حذف مستند من القضية: ${docTitle}`,
+      actorUid,
+      actorName,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
@@ -893,6 +1231,24 @@ export async function listDraftVersions(firmId: string, draftId: string): Promis
 }
 
 // --- Custom Verified Laws ---
+function formatFirestoreDateIso(ts: unknown): string | undefined {
+  if (!ts) return undefined;
+  if (typeof ts === 'string') {
+    const trimmed = ts.trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(trimmed) ? trimmed.slice(0, 10) : undefined;
+  }
+  if (typeof ts === 'object') {
+    const rec = ts as { toDate?: () => Date; seconds?: number };
+    if (typeof rec.toDate === 'function') {
+      return rec.toDate().toISOString().slice(0, 10);
+    }
+    if (typeof rec.seconds === 'number') {
+      return new Date(rec.seconds * 1000).toISOString().slice(0, 10);
+    }
+  }
+  return undefined;
+}
+
 export async function listCustomLaws(firmId: string): Promise<YemeniLegislation[]> {
   const path = `firms/${firmId}/customLaws`;
   try {
@@ -913,7 +1269,14 @@ export async function listCustomLaws(firmId: string): Promise<YemeniLegislation[
         fileMimeType?: string;
         fileBase64?: string;
         fileSize?: number;
+        createdAt?: unknown;
+        updatedAt?: unknown;
       };
+      const resolvedLastUpdated =
+        formatFirestoreDateIso(raw.updatedAt) ||
+        (raw.publishedDate && raw.publishedDate.trim()) ||
+        formatFirestoreDateIso(raw.createdAt) ||
+        String(raw.year);
       return {
         id: raw.id,
         title: raw.title,
@@ -925,6 +1288,7 @@ export async function listCustomLaws(firmId: string): Promise<YemeniLegislation[
         effectiveDate: raw.effectiveDate,
         verificationStatus: raw.verificationStatus,
         versionDate: raw.publishedDate || String(raw.year),
+        lastUpdatedDate: resolvedLastUpdated,
         fileName: raw.fileName,
         fileMimeType: raw.fileMimeType,
         fileBase64: raw.fileBase64,
@@ -1134,11 +1498,13 @@ export async function listAppointments(firmId: string): Promise<LegalAppointment
 export async function saveAppointment(
   firmId: string,
   appointment: Omit<LegalAppointment, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
-  actorEmail: string
+  actorEmail: string,
+  options?: { actorUid?: string; actorName?: string; skipCaseTimeline?: boolean }
 ): Promise<LegalAppointment> {
   const isNew = !appointment.id;
   const id = appointment.id || makeId('apt');
   const path = `firms/${firmId}/appointments/${id}`;
+  const typeLabel = APPOINTMENT_TYPE_LABELS_AR[appointment.appointmentType] || 'موعد قانوني';
   try {
     if (isNew) {
       const data: LegalAppointment = {
@@ -1177,6 +1543,20 @@ export async function saveAppointment(
         actorEmail,
         details: `جدولة موعد قانوني: ${data.title} (${data.date})`,
       });
+      if (data.caseId && !options?.skipCaseTimeline) {
+        try {
+          await addTimelineEvent(firmId, data.caseId, {
+            eventType: 'appointment_added',
+            summary: `إضافة موعد (${typeLabel}): ${data.title} بتاريخ ${data.date}${
+              data.startTime ? ` (${data.startTime})` : ''
+            }`,
+            actorUid: options?.actorUid || appointment.createdByUid,
+            actorName: options?.actorName || appointment.assignedToName || actorEmail,
+          });
+        } catch {
+          // Appointment already saved; timeline sync is best-effort for linked case
+        }
+      }
       return data;
     } else {
       await updateDoc(doc(db, 'firms', firmId, 'appointments', id), {
@@ -1201,6 +1581,18 @@ export async function saveAppointment(
         googleCalendarEventId: appointment.googleCalendarEventId ?? '',
         updatedAt: serverTimestamp(),
       });
+      if (appointment.caseId && !options?.skipCaseTimeline) {
+        try {
+          await addTimelineEvent(firmId, appointment.caseId, {
+            eventType: 'appointment_updated',
+            summary: `تحديث موعد (${typeLabel}): ${appointment.title.trim()} (${appointment.date})`,
+            actorUid: options?.actorUid || appointment.createdByUid,
+            actorName: options?.actorName || appointment.assignedToName || actorEmail,
+          });
+        } catch {
+          // Best-effort linked case timeline note
+        }
+      }
       return { ...appointment, id } as LegalAppointment;
     }
   } catch (err) {
@@ -1252,30 +1644,47 @@ export async function deleteAppointment(firmId: string, appointmentId: string): 
 export interface FirmCaseScheduleBundle {
   hearings: Array<CaseHearing & { caseNumber: string; caseTitle: string; clientName: string }>;
   tasks: Array<CaseTask & { caseNumber: string; caseTitle: string; clientName: string }>;
+  timelineEvents: Array<
+    TimelineEvent & {
+      caseNumber: string;
+      caseTitle: string;
+      clientName: string;
+      leadLawyerUid?: string;
+      followUpByUid?: string;
+    }
+  >;
 }
 
 export async function loadFirmCaseSchedules(
   firmId: string,
   cases: LegalCase[]
 ): Promise<FirmCaseScheduleBundle> {
-  const activeSlice = cases.slice(0, 30);
+  const prioritized = [...cases].sort((a, b) => {
+    const aInactive = a.status === 'closed' || a.status === 'archived' ? 1 : 0;
+    const bInactive = b.status === 'closed' || b.status === 'archived' ? 1 : 0;
+    return aInactive - bInactive;
+  });
+  const activeSlice = prioritized.slice(0, 100);
   const results = await Promise.all(
     activeSlice.map(async (c) => {
       const base = `firms/${firmId}/cases/${c.id}`;
-      const [hSnap, tSnap] = await Promise.all([
+      const [hSnap, tSnap, tlSnap] = await Promise.all([
         getDocs(query(collection(db, base, 'hearings'), orderBy('hearingDate', 'asc'), limit(30))),
         getDocs(query(collection(db, base, 'tasks'), orderBy('createdAt', 'desc'), limit(30))),
+        getDocs(query(collection(db, base, 'timeline'), orderBy('createdAt', 'desc'), limit(15))),
       ]);
       return {
         caseMeta: c,
         hearings: hSnap.docs.map((d) => d.data() as CaseHearing),
         tasks: tSnap.docs.map((d) => d.data() as CaseTask),
+        timelineEvents: tlSnap.docs.map((d) => d.data() as TimelineEvent),
       };
     })
   );
 
   const hearings: FirmCaseScheduleBundle['hearings'] = [];
   const tasks: FirmCaseScheduleBundle['tasks'] = [];
+  const timelineEvents: FirmCaseScheduleBundle['timelineEvents'] = [];
   for (const row of results) {
     for (const h of row.hearings) {
       hearings.push({
@@ -1286,17 +1695,25 @@ export async function loadFirmCaseSchedules(
       });
     }
     for (const t of row.tasks) {
-      if (t.dueDate) {
-        tasks.push({
-          ...t,
-          caseNumber: row.caseMeta.caseNumber,
-          caseTitle: row.caseMeta.title,
-          clientName: row.caseMeta.clientName,
-        });
-      }
+      tasks.push({
+        ...t,
+        caseNumber: row.caseMeta.caseNumber,
+        caseTitle: row.caseMeta.title,
+        clientName: row.caseMeta.clientName,
+      });
+    }
+    for (const tl of row.timelineEvents) {
+      timelineEvents.push({
+        ...tl,
+        caseNumber: row.caseMeta.caseNumber,
+        caseTitle: row.caseMeta.title,
+        clientName: row.caseMeta.clientName,
+        leadLawyerUid: row.caseMeta.leadLawyerUid,
+        followUpByUid: row.caseMeta.followUpByUid,
+      });
     }
   }
-  return { hearings, tasks };
+  return { hearings, tasks, timelineEvents };
 }
 
 // --- Custom AI Agent Trainings ---
@@ -1397,3 +1814,589 @@ export async function deleteAgentTraining(firmId: string, trainingId: string): P
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// --- Custom Legal Clauses & Snippets Library ---
+export async function listCustomClauses(firmId: string): Promise<CustomClause[]> {
+  const path = `firms/${firmId}/customClauses`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('updatedAt', 'desc'), limit(80))
+    );
+    return snap.docs.map((d) => d.data() as CustomClause);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveCustomClause(
+  firmId: string,
+  clause: Omit<CustomClause, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<CustomClause> {
+  const isNew = !clause.id;
+  const id = clause.id || makeId('cls');
+  const path = `firms/${firmId}/customClauses/${id}`;
+  const cleanTitle = clause.title.trim().slice(0, 200);
+  const cleanContent = clause.content.trim().slice(0, 15000);
+  const cleanAuthor = clause.createdByName.trim().slice(0, 150) || 'محامي المكتب';
+
+  try {
+    if (isNew) {
+      const data: CustomClause = {
+        id,
+        title: cleanTitle,
+        category: clause.category,
+        content: cleanContent,
+        createdByUid: clause.createdByUid,
+        createdByName: cleanAuthor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'firms', firmId, 'customClauses', id), data);
+      await logAudit(firmId, {
+        action: 'CUSTOM_CLAUSE_CREATED',
+        resourceType: 'customClause',
+        resourceId: id,
+        actorUid: clause.createdByUid,
+        actorEmail,
+        details: `إضافة صياغة مخصصة لمكتبة المكتب: ${cleanTitle}`,
+      });
+      return data;
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'customClauses', id), {
+        title: cleanTitle,
+        category: clause.category,
+        content: cleanContent,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...clause,
+        id,
+        title: cleanTitle,
+        content: cleanContent,
+        createdByName: cleanAuthor,
+      } as CustomClause;
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCustomClause(firmId: string, clauseId: string): Promise<void> {
+  const path = `firms/${firmId}/customClauses/${clauseId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'customClauses', clauseId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Trainee Supervision Workspace & Owner Communication ---
+function toSortableMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  if (typeof ts === 'object' && ts !== null && 'seconds' in ts && typeof (ts as { seconds: number }).seconds === 'number') {
+    return (ts as { seconds: number }).seconds * 1000;
+  }
+  return 0;
+}
+
+export async function listTraineeWorkItems(
+  firmId: string,
+  currentMember: FirmMember
+): Promise<TraineeWorkItem[]> {
+  const path = `firms/${firmId}/traineeTasks`;
+  try {
+    const isAdmin = currentMember.role === 'owner' || currentMember.role === 'partner';
+    const q = isAdmin
+      ? query(collection(db, path), orderBy('updatedAt', 'desc'), limit(120))
+      : query(collection(db, path), where('traineeUid', '==', currentMember.uid), limit(80));
+    const snap = await getDocs(q);
+    const rows = snap.docs.map((d) => d.data() as TraineeWorkItem);
+    rows.sort((a, b) => toSortableMillis(b.updatedAt) - toSortableMillis(a.updatedAt));
+    return rows;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createTraineeWorkItem(
+  firmId: string,
+  input: {
+    traineeUid: string;
+    traineeName: string;
+    title: string;
+    instructions: string;
+    caseId?: string;
+    caseNumber?: string;
+    caseTitle?: string;
+    priority: TraineeWorkItem['priority'];
+    dueDate?: string;
+    createdByUid: string;
+    createdByName: string;
+  },
+  actorEmail: string
+): Promise<TraineeWorkItem> {
+  const id = makeId('trtsk');
+  const path = `firms/${firmId}/traineeTasks/${id}`;
+  const cleanTitle = input.title.trim().slice(0, 250);
+  const cleanInstructions = input.instructions.trim().slice(0, 4000);
+  const cleanTraineeName = input.traineeName.trim().slice(0, 150) || 'المتدرب';
+
+  try {
+    const data: TraineeWorkItem = {
+      id,
+      traineeUid: input.traineeUid.trim().slice(0, 128),
+      traineeName: cleanTraineeName,
+      title: cleanTitle,
+      instructions: cleanInstructions,
+      ...(input.caseId ? { caseId: input.caseId.trim().slice(0, 128) } : {}),
+      ...(input.caseNumber ? { caseNumber: input.caseNumber.trim().slice(0, 80) } : {}),
+      ...(input.caseTitle ? { caseTitle: input.caseTitle.trim().slice(0, 250) } : {}),
+      priority: input.priority,
+      ...(input.dueDate ? { dueDate: input.dueDate.trim().slice(0, 40) } : {}),
+      status: 'assigned',
+      traineeReport: '',
+      ownerFeedback: '',
+      createdByUid: input.createdByUid,
+      createdByName: input.createdByName.trim().slice(0, 150) || 'مالك المكتب',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'firms', firmId, 'traineeTasks', id), data);
+    await logAudit(firmId, {
+      action: 'TRAINEE_TASK_ASSIGNED',
+      resourceType: 'traineeTask',
+      resourceId: id,
+      actorUid: input.createdByUid,
+      actorEmail,
+      details: `تكليف المتدرب (${cleanTraineeName}) بمهمة: ${cleanTitle}`,
+    });
+    return data;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function reviewTraineeWorkItem(
+  firmId: string,
+  taskId: string,
+  updates: {
+    status: TraineeWorkStatus;
+    ownerFeedback: string;
+  }
+): Promise<void> {
+  const path = `firms/${firmId}/traineeTasks/${taskId}`;
+  try {
+    await updateDoc(doc(db, 'firms', firmId, 'traineeTasks', taskId), {
+      status: updates.status,
+      ownerFeedback: updates.ownerFeedback.trim().slice(0, 4000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateTraineeWorkProgress(
+  firmId: string,
+  taskId: string,
+  updates: {
+    status: 'in_progress' | 'submitted';
+    traineeReport: string;
+  }
+): Promise<void> {
+  const path = `firms/${firmId}/traineeTasks/${taskId}`;
+  try {
+    await updateDoc(doc(db, 'firms', firmId, 'traineeTasks', taskId), {
+      status: updates.status,
+      traineeReport: updates.traineeReport.trim().slice(0, 8000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTraineeWorkItem(firmId: string, taskId: string): Promise<void> {
+  const path = `firms/${firmId}/traineeTasks/${taskId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'traineeTasks', taskId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function listTraineeMessages(
+  firmId: string,
+  currentMember: FirmMember
+): Promise<TraineeMessage[]> {
+  const path = `firms/${firmId}/traineeMessages`;
+  try {
+    const isAdmin = currentMember.role === 'owner' || currentMember.role === 'partner';
+    const q = isAdmin
+      ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(200))
+      : query(collection(db, path), where('traineeUid', 'in', [currentMember.uid, 'all']), limit(150));
+    const snap = await getDocs(q);
+    const rows = snap.docs.map((d) => d.data() as TraineeMessage);
+    rows.sort((a, b) => toSortableMillis(a.createdAt) - toSortableMillis(b.createdAt));
+    return rows;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function sendTraineeMessage(
+  firmId: string,
+  input: {
+    traineeUid: string;
+    traineeName: string;
+    senderUid: string;
+    senderName: string;
+    senderRole: FirmRole;
+    body: string;
+    priority: 'normal' | 'urgent';
+    caseId?: string;
+    caseNumber?: string;
+    workItemId?: string;
+  }
+): Promise<TraineeMessage> {
+  const id = makeId('trmsg');
+  const path = `firms/${firmId}/traineeMessages/${id}`;
+  const isAdmin = input.senderRole === 'owner' || input.senderRole === 'partner';
+
+  try {
+    const data: TraineeMessage = {
+      id,
+      traineeUid: input.traineeUid.trim().slice(0, 128),
+      traineeName: input.traineeName.trim().slice(0, 150) || 'المتدرب',
+      senderUid: input.senderUid,
+      senderName: input.senderName.trim().slice(0, 150) || 'عضو المكتب',
+      senderRole: input.senderRole,
+      body: input.body.trim().slice(0, 4000),
+      priority: input.priority,
+      ...(input.caseId ? { caseId: input.caseId.trim().slice(0, 128) } : {}),
+      ...(input.caseNumber ? { caseNumber: input.caseNumber.trim().slice(0, 80) } : {}),
+      ...(input.workItemId ? { workItemId: input.workItemId.trim().slice(0, 128) } : {}),
+      readByOwner: isAdmin,
+      readByTrainee: !isAdmin,
+      createdAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'firms', firmId, 'traineeMessages', id), data);
+    return data;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function markTraineeMessagesRead(
+  firmId: string,
+  messages: TraineeMessage[],
+  readerIsAdmin: boolean
+): Promise<void> {
+  const field = readerIsAdmin ? 'readByOwner' : 'readByTrainee';
+  const unread = messages.filter((m) => (readerIsAdmin ? !m.readByOwner : !m.readByTrainee));
+  if (unread.length === 0) return;
+
+  await Promise.all(
+    unread.slice(0, 30).map(async (m) => {
+      const path = `firms/${firmId}/traineeMessages/${m.id}`;
+      try {
+        await updateDoc(doc(db, 'firms', firmId, 'traineeMessages', m.id), {
+          [field]: true,
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    })
+  );
+}
+
+// --- Firm Work Rules & Internal Directives ---
+export async function listFirmWorkRules(firmId: string): Promise<FirmWorkRule[]> {
+  const path = `firms/${firmId}/workRules`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('updatedAt', 'desc'), limit(100))
+    );
+    const rows = snap.docs.map((d) => d.data() as FirmWorkRule);
+    rows.sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      return toSortableMillis(b.updatedAt) - toSortableMillis(a.updatedAt);
+    });
+    return rows;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveFirmWorkRule(
+  firmId: string,
+  ruleInput: Omit<FirmWorkRule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<FirmWorkRule> {
+  const isNew = !ruleInput.id;
+  const id = ruleInput.id || makeId('rule');
+  const path = `firms/${firmId}/workRules/${id}`;
+  const cleanTitle = ruleInput.title.trim().slice(0, 200);
+  const cleanContent = ruleInput.content.trim().slice(0, 8000);
+  const cleanEffectiveDate = (ruleInput.effectiveDate ?? '').trim().slice(0, 40);
+  const cleanAuthor = ruleInput.createdByName.trim().slice(0, 150) || 'مالك المكتب';
+
+  try {
+    if (isNew) {
+      const data: FirmWorkRule = {
+        id,
+        title: cleanTitle,
+        category: ruleInput.category,
+        audience: ruleInput.audience,
+        enforcement: ruleInput.enforcement,
+        content: cleanContent,
+        ...(cleanEffectiveDate ? { effectiveDate: cleanEffectiveDate } : {}),
+        isPinned: Boolean(ruleInput.isPinned),
+        isActive: Boolean(ruleInput.isActive),
+        createdByUid: ruleInput.createdByUid,
+        createdByName: cleanAuthor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'firms', firmId, 'workRules', id), data);
+      await logAudit(firmId, {
+        action: 'FIRM_WORK_RULE_CREATED',
+        resourceType: 'workRule',
+        resourceId: id,
+        actorUid: ruleInput.createdByUid,
+        actorEmail,
+        details: `إضافة قاعدة/تعليمات عمل بالمكتب: ${cleanTitle}`,
+      });
+      return data;
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'workRules', id), {
+        title: cleanTitle,
+        category: ruleInput.category,
+        audience: ruleInput.audience,
+        enforcement: ruleInput.enforcement,
+        content: cleanContent,
+        effectiveDate: cleanEffectiveDate,
+        isPinned: Boolean(ruleInput.isPinned),
+        isActive: Boolean(ruleInput.isActive),
+        updatedAt: serverTimestamp(),
+      });
+      await logAudit(firmId, {
+        action: 'FIRM_WORK_RULE_UPDATED',
+        resourceType: 'workRule',
+        resourceId: id,
+        actorUid: ruleInput.createdByUid,
+        actorEmail,
+        details: `تحديث قاعدة/تعليمات عمل بالمكتب: ${cleanTitle}`,
+      });
+      return {
+        ...ruleInput,
+        id,
+        title: cleanTitle,
+        content: cleanContent,
+        effectiveDate: cleanEffectiveDate || undefined,
+        createdByName: cleanAuthor,
+      } as FirmWorkRule;
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleFirmWorkRuleFlag(
+  firmId: string,
+  ruleId: string,
+  updates: { isActive?: boolean; isPinned?: boolean }
+): Promise<void> {
+  const path = `firms/${firmId}/workRules/${ruleId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof updates.isActive === 'boolean') payload.isActive = updates.isActive;
+    if (typeof updates.isPinned === 'boolean') payload.isPinned = updates.isPinned;
+    await updateDoc(doc(db, 'firms', firmId, 'workRules', ruleId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFirmWorkRule(firmId: string, ruleId: string): Promise<void> {
+  const path = `firms/${firmId}/workRules/${ruleId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'workRules', ruleId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Structured Firm Work & Hearing Schedules ---
+export async function listFirmWorkSchedules(firmId: string): Promise<FirmWorkScheduleItem[]> {
+  const path = `firms/${firmId}/workSchedules`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('scheduledDate', 'asc'), limit(200))
+    );
+    const rows = snap.docs.map((d) => d.data() as FirmWorkScheduleItem);
+    rows.sort((a, b) => {
+      const dateCmp = String(a.scheduledDate || '').localeCompare(String(b.scheduledDate || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(a.scheduledTime || '').localeCompare(String(b.scheduledTime || ''));
+    });
+    return rows;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveFirmWorkScheduleItem(
+  firmId: string,
+  itemInput: Omit<FirmWorkScheduleItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<FirmWorkScheduleItem> {
+  const isNew = !itemInput.id;
+  const id = itemInput.id || makeId('sch');
+  const path = `firms/${firmId}/workSchedules/${id}`;
+
+  const cleanTitle = itemInput.title.trim().slice(0, 250);
+  const cleanDate = itemInput.scheduledDate.trim().slice(0, 40);
+  const cleanTime = (itemInput.scheduledTime ?? '').trim().slice(0, 20);
+  const cleanCourt = itemInput.court.trim().slice(0, 200);
+  const cleanCircuit = (itemInput.circuit ?? '').trim().slice(0, 150);
+  const cleanLawyerUid = (itemInput.assignedLawyerUid ?? '').trim().slice(0, 128);
+  const cleanLawyerName = itemInput.assignedLawyerName.trim().slice(0, 150) || 'محامي المكتب';
+  const cleanAction = itemInput.requiredAction.trim().slice(0, 2000);
+  const cleanCaseId = (itemInput.caseId ?? '').trim().slice(0, 128);
+  const cleanCaseNumber = (itemInput.caseNumber ?? '').trim().slice(0, 80);
+  const cleanCaseTitle = (itemInput.caseTitle ?? '').trim().slice(0, 250);
+  const cleanSentNote = (itemInput.sentToTraineesNote ?? '').trim().slice(0, 150);
+  const cleanAuthor = itemInput.createdByName.trim().slice(0, 150) || 'مالك المكتب';
+
+  try {
+    if (isNew) {
+      const data: FirmWorkScheduleItem = {
+        id,
+        itemType: itemInput.itemType,
+        title: cleanTitle,
+        scheduledDate: cleanDate,
+        ...(cleanTime ? { scheduledTime: cleanTime } : {}),
+        court: cleanCourt,
+        ...(cleanCircuit ? { circuit: cleanCircuit } : {}),
+        ...(cleanLawyerUid ? { assignedLawyerUid: cleanLawyerUid } : {}),
+        assignedLawyerName: cleanLawyerName,
+        requiredAction: cleanAction,
+        ...(cleanCaseId ? { caseId: cleanCaseId } : {}),
+        ...(cleanCaseNumber ? { caseNumber: cleanCaseNumber } : {}),
+        ...(cleanCaseTitle ? { caseTitle: cleanCaseTitle } : {}),
+        status: itemInput.status,
+        ...(cleanSentNote ? { sentToTraineesNote: cleanSentNote } : {}),
+        createdByUid: itemInput.createdByUid,
+        createdByName: cleanAuthor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'firms', firmId, 'workSchedules', id), data);
+      await logAudit(firmId, {
+        action: 'WORK_SCHEDULE_CREATED',
+        resourceType: 'workSchedule',
+        resourceId: id,
+        actorUid: itemInput.createdByUid,
+        actorEmail,
+        details: `إضافة ${cleanTitle} (${cleanDate}) · ${cleanCourt} · المتابع: ${cleanLawyerName}`,
+      });
+      return data;
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'workSchedules', id), {
+        itemType: itemInput.itemType,
+        title: cleanTitle,
+        scheduledDate: cleanDate,
+        scheduledTime: cleanTime,
+        court: cleanCourt,
+        circuit: cleanCircuit,
+        assignedLawyerUid: cleanLawyerUid,
+        assignedLawyerName: cleanLawyerName,
+        requiredAction: cleanAction,
+        caseId: cleanCaseId,
+        caseNumber: cleanCaseNumber,
+        caseTitle: cleanCaseTitle,
+        status: itemInput.status,
+        sentToTraineesNote: cleanSentNote,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...itemInput,
+        id,
+        title: cleanTitle,
+        scheduledDate: cleanDate,
+        scheduledTime: cleanTime || undefined,
+        court: cleanCourt,
+        circuit: cleanCircuit || undefined,
+        assignedLawyerUid: cleanLawyerUid || undefined,
+        assignedLawyerName: cleanLawyerName,
+        requiredAction: cleanAction,
+        caseId: cleanCaseId || undefined,
+        caseNumber: cleanCaseNumber || undefined,
+        caseTitle: cleanCaseTitle || undefined,
+        sentToTraineesNote: cleanSentNote || undefined,
+        createdByName: cleanAuthor,
+      } as FirmWorkScheduleItem;
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function updateFirmWorkScheduleStatus(
+  firmId: string,
+  scheduleId: string,
+  status: WorkScheduleStatus
+): Promise<void> {
+  const path = `firms/${firmId}/workSchedules/${scheduleId}`;
+  try {
+    await updateDoc(doc(db, 'firms', firmId, 'workSchedules', scheduleId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function markFirmWorkSchedulesSentToTrainees(
+  firmId: string,
+  scheduleIds: string[],
+  note: string
+): Promise<void> {
+  const cleanNote = note.trim().slice(0, 150);
+  await Promise.all(
+    scheduleIds.slice(0, 40).map(async (scheduleId) => {
+      const path = `firms/${firmId}/workSchedules/${scheduleId}`;
+      try {
+        await updateDoc(doc(db, 'firms', firmId, 'workSchedules', scheduleId), {
+          sentToTraineesNote: cleanNote,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    })
+  );
+}
+
+export async function deleteFirmWorkScheduleItem(firmId: string, scheduleId: string): Promise<void> {
+  const path = `firms/${firmId}/workSchedules/${scheduleId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'workSchedules', scheduleId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

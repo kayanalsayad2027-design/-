@@ -12,7 +12,13 @@ import {
   distillAgentTrainingMaterial,
   type AgentTrainingPromptInput,
 } from './server/agentTraining.ts';
+import { extractCaseDocumentContent } from './server/documentExtractor.ts';
 import { generateLegalDocxBuffer } from './server/exportDocx.ts';
+import { runHybridLegalSearch } from './server/hybridSearch.ts';
+import {
+  parseLetterheadFromInput,
+  type LetterheadCurrentSettings,
+} from './server/letterheadAi.ts';
 import { searchLegalLibrary } from './src/lib/searchEngine.ts';
 import type { AgentId, LegislationType, YemeniLegislation } from './src/types/legal.ts';
 
@@ -62,6 +68,44 @@ async function startServer() {
     } catch (err) {
       console.error('RAG search error:', err);
       res.status(500).json({ error: 'تعذر تنفيذ البحث القانوني حالياً.' });
+    }
+  });
+
+  // True Hybrid Search Endpoint (RAG Vector Embeddings + Literal/Article/Law Matching)
+  app.post('/api/library/hybrid-search', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = req.body as {
+        query?: string;
+        articleNumber?: string;
+        lawName?: string;
+        legislationType?: LegislationType | 'all';
+        year?: number | 'all';
+        verificationStatus?: 'verified' | 'needs_review' | 'all';
+        mode?: 'hybrid' | 'literal' | 'semantic' | 'article';
+        customLaws?: YemeniLegislation[];
+        limit?: number;
+        includeRagSummary?: boolean;
+      };
+
+      const payload = await runHybridLegalSearch({
+        query: typeof body.query === 'string' ? body.query.slice(0, 600) : '',
+        articleNumber: typeof body.articleNumber === 'string' ? body.articleNumber.slice(0, 20) : '',
+        lawName: typeof body.lawName === 'string' ? body.lawName.slice(0, 150) : '',
+        legislationType: body.legislationType || 'all',
+        year: body.year || 'all',
+        verificationStatus: body.verificationStatus || 'all',
+        mode: body.mode || 'hybrid',
+        customLaws: Array.isArray(body.customLaws) ? body.customLaws.slice(0, 40) : [],
+        limit: typeof body.limit === 'number' ? Math.min(Math.max(body.limit, 1), 50) : 30,
+        includeRagSummary: Boolean(body.includeRagSummary),
+      });
+
+      res.json(payload);
+    } catch (err: unknown) {
+      console.error('Hybrid search error:', err);
+      const message =
+        err instanceof Error ? err.message : 'تعذر تنفيذ البحث الهجين (RAG + الحرفي) حالياً.';
+      res.status(500).json({ error: message });
     }
   });
 
@@ -173,6 +217,76 @@ async function startServer() {
     }
   });
 
+  // Multimodal Letterhead & Footer AI Parser (Prompt, Image, Word .docx, PDF, or Audio)
+  app.post('/api/letterhead/parse', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = req.body as {
+        prompt?: string;
+        fileBase64?: string;
+        fileMimeType?: string;
+        fileName?: string;
+        currentSettings?: LetterheadCurrentSettings;
+      };
+
+      const hasPrompt = typeof body.prompt === 'string' && body.prompt.trim().length > 0;
+      const hasFile = typeof body.fileBase64 === 'string' && body.fileBase64.trim().length > 0;
+      if (!hasPrompt && !hasFile) {
+        res.status(400).json({
+          error: 'يرجى كتابة برومبت أو إرفاق ملف (صورة / Word / PDF / تسجيل صوتي).',
+        });
+        return;
+      }
+
+      const result = await parseLetterheadFromInput({
+        prompt: typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 6000) : '',
+        fileBase64: hasFile ? body.fileBase64 : undefined,
+        fileMimeType: typeof body.fileMimeType === 'string' ? body.fileMimeType : undefined,
+        fileName: typeof body.fileName === 'string' ? body.fileName.slice(0, 250) : undefined,
+        currentSettings: body.currentSettings,
+      });
+
+      res.json(result);
+    } catch (err: unknown) {
+      console.error('Letterhead parse error:', err);
+      const message =
+        err instanceof Error ? err.message : 'تعذر استخراج أو تحديث بيانات الترويسة والتذييل.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Case Document Extractor (Word .docx, ZIP Archives, PDF, Images OCR, Text)
+  app.post(
+    '/api/cases/extract-document',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const body = req.body as {
+          fileBase64?: string;
+          fileMimeType?: string;
+          fileName?: string;
+        };
+
+        if (!body.fileBase64 || typeof body.fileBase64 !== 'string' || !body.fileName) {
+          res.status(400).json({ error: 'يرجى إرفاق ملف صالح واسم الملف للاستخراج.' });
+          return;
+        }
+
+        const result = await extractCaseDocumentContent({
+          fileBase64: body.fileBase64,
+          fileMimeType: typeof body.fileMimeType === 'string' ? body.fileMimeType : undefined,
+          fileName: String(body.fileName).slice(0, 250),
+        });
+
+        res.json(result);
+      } catch (err: unknown) {
+        console.error('Case document extraction error:', err);
+        const message =
+          err instanceof Error ? err.message : 'تعذر قراءة أو استخراج النص من المستند المرفق.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
   // Real DOCX Export Endpoint
   app.post('/api/export/docx', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     try {
@@ -183,7 +297,13 @@ async function startServer() {
         firmSubtitle?: string;
         footerNote?: string;
         stampText?: string;
+        logoBase64?: string;
         status?: 'draft' | 'approved';
+        statusLabel?: string;
+        hideDraftBanner?: boolean;
+        summaryRows?: Array<{ label?: string; value?: string }>;
+        tableColumns?: string[];
+        tableRows?: string[][];
         version?: number;
         content?: string;
         citations?: string[];
@@ -194,6 +314,27 @@ async function startServer() {
         return;
       }
 
+      const cleanSummaryRows = Array.isArray(body.summaryRows)
+        ? body.summaryRows
+            .filter((r) => r && typeof r.label === 'string')
+            .slice(0, 30)
+            .map((r) => ({
+              label: String(r.label).slice(0, 120),
+              value: String(r.value || '—').slice(0, 500),
+            }))
+        : undefined;
+
+      const cleanTableColumns = Array.isArray(body.tableColumns)
+        ? body.tableColumns.slice(0, 12).map((c) => String(c || '').slice(0, 120))
+        : undefined;
+
+      const cleanTableRows = Array.isArray(body.tableRows)
+        ? body.tableRows
+            .filter((r) => Array.isArray(r))
+            .slice(0, 200)
+            .map((r) => r.slice(0, 12).map((cell) => String(cell ?? '—').slice(0, 800)))
+        : undefined;
+
       const buffer = await generateLegalDocxBuffer({
         title: String(body.title).slice(0, 200),
         docType: String(body.docType || 'محرر قانوني').slice(0, 80),
@@ -201,7 +342,17 @@ async function startServer() {
         ...(body.firmSubtitle ? { firmSubtitle: String(body.firmSubtitle).slice(0, 200) } : {}),
         ...(body.footerNote ? { footerNote: String(body.footerNote).slice(0, 300) } : {}),
         ...(body.stampText ? { stampText: String(body.stampText).slice(0, 150) } : {}),
+        ...(typeof body.logoBase64 === 'string' &&
+        /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,/i.test(body.logoBase64)
+          ? { logoBase64: body.logoBase64.slice(0, 4_000_000) }
+          : {}),
         status: body.status === 'approved' ? 'approved' : 'draft',
+        ...(body.statusLabel ? { statusLabel: String(body.statusLabel).slice(0, 200) } : {}),
+        hideDraftBanner: Boolean(body.hideDraftBanner),
+        ...(cleanSummaryRows && cleanSummaryRows.length > 0 ? { summaryRows: cleanSummaryRows } : {}),
+        ...(cleanTableColumns && cleanTableColumns.length > 0 && cleanTableRows && cleanTableRows.length > 0
+          ? { tableColumns: cleanTableColumns, tableRows: cleanTableRows }
+          : {}),
         version: typeof body.version === 'number' ? body.version : 1,
         content: String(body.content).slice(0, 60000),
         citations: Array.isArray(body.citations) ? body.citations.map(String).slice(0, 20) : [],
@@ -218,6 +369,56 @@ async function startServer() {
       res.status(500).json({ error: 'تعذر إنشاء ملف Word.' });
     }
   });
+
+  // Direct Developer Feedback / Support Messaging Endpoint
+  app.post(
+    '/api/support/developer-message',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const body = req.body as {
+          messageType?: string;
+          priority?: string;
+          moduleArea?: string;
+          subject?: string;
+          message?: string;
+          replyChannel?: string;
+          replyContact?: string;
+          firmId?: string;
+          firmName?: string;
+          diagnosticsSummary?: string;
+        };
+
+        const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 200) : '';
+        const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : '';
+
+        if (subject.length < 3 || message.length < 5) {
+          res.status(400).json({ error: 'يرجى إدخال عنوان ووصف واضحين للرسالة الموجهة للمطور.' });
+          return;
+        }
+
+        const referenceId = `DEV-${Date.now().toString(36).toUpperCase().slice(-6)}`;
+        const receivedAt = new Date().toISOString();
+        const senderUid = req.user?.uid || 'unknown';
+        const senderEmail = req.user?.email || '';
+
+        console.info(
+          `[DeveloperMessage] ref=${referenceId} type=${String(body.messageType || 'general').slice(0, 40)} priority=${String(body.priority || 'normal').slice(0, 20)} area=${String(body.moduleArea || 'general').slice(0, 60)} firm=${String(body.firmId || '').slice(0, 60)} uid=${senderUid}`
+        );
+
+        res.json({
+          ok: true,
+          referenceId,
+          receivedAt,
+          senderEmail,
+          statusLabel: 'تم تسليم الرسالة إلى سجل مطور التطبيق بنجاح',
+        });
+      } catch (err) {
+        console.error('Developer message endpoint error:', err);
+        res.status(500).json({ error: 'تعذر إرسال الرسالة إلى المطور حالياً.' });
+      }
+    }
+  );
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

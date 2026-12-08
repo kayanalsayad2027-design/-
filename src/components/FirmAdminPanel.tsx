@@ -1,5 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Shield, UserPlus, Laptop, FileClock, KeyRound } from 'lucide-react';
+import {
+  Shield,
+  UserPlus,
+  Laptop,
+  FileClock,
+  KeyRound,
+  Building2,
+  Upload,
+  ImageIcon,
+  Save,
+  GraduationCap,
+  ScrollText,
+  CalendarDays,
+} from 'lucide-react';
+import { FirmSchedulePlannerPanel } from './FirmSchedulePlannerPanel.tsx';
+import { FirmWorkRulesPanel } from './FirmWorkRulesPanel.tsx';
+import { TraineeWorkspacePanel } from './TraineeWorkspacePanel.tsx';
+import {
+  compressLogoImageFile,
+  resolveFirmLetterhead,
+  saveLocalLetterheadFallback,
+} from '../lib/letterhead.ts';
 import {
   createFirmInvite,
   listAuditLogs,
@@ -8,6 +29,7 @@ import {
   listFirmMembers,
   revokeDeviceSession,
   sha256Hex,
+  updateFirmProfileAndLetterhead,
   updateMemberRoleOrStatus,
   updateUserProfile,
 } from '../services/firmService.ts';
@@ -20,6 +42,9 @@ import {
   type FirmInvite,
   type FirmMember,
   type FirmRole,
+  type LegalAppointment,
+  type LegalCase,
+  type LegalDraft,
   type UserProfile,
 } from '../types/legal.ts';
 
@@ -28,7 +53,12 @@ interface FirmAdminPanelProps {
   currentMember: FirmMember;
   userProfile: UserProfile;
   currentSessionId: string;
+  cases?: LegalCase[];
+  drafts?: LegalDraft[];
+  appointments?: LegalAppointment[];
   onProfileUpdated: (p: UserProfile) => void;
+  onFirmUpdated?: () => Promise<void>;
+  onOpenDraftInEditor?: (draftId: string) => void;
 }
 
 export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
@@ -36,9 +66,20 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
   currentMember,
   userProfile,
   currentSessionId,
+  cases = [],
+  drafts = [],
+  appointments = [],
   onProfileUpdated,
+  onFirmUpdated,
+  onOpenDraftInEditor,
 }) => {
   const perms = ROLE_PERMISSIONS[currentMember.role];
+  const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'schedules' | 'trainees' | 'rules'>(
+    currentMember.role === 'trainee' || currentMember.role === 'paralegal'
+      ? 'trainees'
+      : 'general'
+  );
+  const resolvedLh = resolveFirmLetterhead(firm);
   const [members, setMembers] = useState<FirmMember[]>([]);
   const [invites, setInvites] = useState<FirmInvite[]>([]);
   const [sessions, setSessions] = useState<DeviceSession[]>([]);
@@ -49,6 +90,31 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+
+  // Cloud Firm Profile & Unified Letterhead State
+  const [firmName, setFirmName] = useState(firm.name);
+  const [firmCity, setFirmCity] = useState(firm.city);
+  const [firmLicense, setFirmLicense] = useState(firm.licenseNumber || '');
+  const [firmAddress, setFirmAddress] = useState(firm.address || '');
+  const [firmPhone, setFirmPhone] = useState(firm.phone || '');
+  const [lhSubtitle, setLhSubtitle] = useState(resolvedLh.subtitle);
+  const [lhStampText, setLhStampText] = useState(resolvedLh.stampText);
+  const [lhFooterNote, setLhFooterNote] = useState(resolvedLh.footerNote);
+  const [lhLogoBase64, setLhLogoBase64] = useState(resolvedLh.logoBase64);
+  const [savingBranding, setSavingBranding] = useState(false);
+
+  useEffect(() => {
+    const nextLh = resolveFirmLetterhead(firm);
+    setFirmName(firm.name);
+    setFirmCity(firm.city);
+    setFirmLicense(firm.licenseNumber || '');
+    setFirmAddress(firm.address || '');
+    setFirmPhone(firm.phone || '');
+    setLhSubtitle(nextLh.subtitle);
+    setLhStampText(nextLh.stampText);
+    setLhFooterNote(nextLh.footerNote);
+    setLhLogoBase64(nextLh.logoBase64);
+  }, [firm]);
 
   const loadAll = async () => {
     setLoading(true);
@@ -154,6 +220,66 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
     }
   };
 
+  const handleFirmLogoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    try {
+      const compressed = await compressLogoImageFile(file);
+      setLhLogoBase64(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحميل الشعار.');
+    }
+  };
+
+  const handleSaveFirmBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!perms.canManageFirm) return;
+    if (firmName.trim().length < 2 || firmCity.trim().length < 2) {
+      setError('اسم المكتب والمدينة مطلوبان.');
+      return;
+    }
+    setSavingBranding(true);
+    setError('');
+    setStatusMsg('');
+    try {
+      await updateFirmProfileAndLetterhead(
+        firm.id,
+        {
+          name: firmName.trim(),
+          city: firmCity.trim(),
+          licenseNumber: firmLicense.trim(),
+          address: firmAddress.trim(),
+          phone: firmPhone.trim(),
+          letterheadSubtitle: lhSubtitle.trim(),
+          letterheadStampText: lhStampText.trim(),
+          letterheadFooterNote: lhFooterNote.trim(),
+          letterheadLogoBase64: lhLogoBase64,
+        },
+        currentMember.uid,
+        currentMember.email
+      );
+      saveLocalLetterheadFallback({
+        firmName: firmName.trim(),
+        subtitle: lhSubtitle.trim(),
+        stampText: lhStampText.trim(),
+        footerNote: lhFooterNote.trim(),
+        logoBase64: lhLogoBase64,
+      });
+      setStatusMsg(
+        'تم حفظ بيانات المكتب والترويسة والشعار سحابياً وتطبيقها على المحرر والفواتير وملفات القضايا.'
+      );
+      if (onFirmUpdated) {
+        await onFirmUpdated();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر حفظ إعدادات المكتب.');
+    } finally {
+      setSavingBranding(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -168,6 +294,86 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
         </div>
       </div>
 
+      {/* Section Tabs: General Firm Admin vs Trainee Supervision Workspace */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveAdminTab('general')}
+          className={`px-4 py-2 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeAdminTab === 'general'
+              ? 'bg-slate-900 dark:bg-amber-700 text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Building2 className="w-4 h-4" />
+          <span>إدارة المكتب والأعضاء والأمان</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveAdminTab('schedules')}
+          className={`px-4 py-2 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeAdminTab === 'schedules'
+              ? 'bg-blue-700 dark:bg-blue-600 text-white shadow-sm'
+              : 'bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/60 text-blue-950 dark:text-blue-200 hover:bg-blue-100/80 dark:hover:bg-blue-950/60'
+          }`}
+        >
+          <CalendarDays className="w-4 h-4" />
+          <span>جدول الأعمال والجلسات</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveAdminTab('trainees')}
+          className={`px-4 py-2 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeAdminTab === 'trainees'
+              ? 'bg-amber-800 dark:bg-amber-600 text-white shadow-sm'
+              : 'bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-950 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-950/60'
+          }`}
+        >
+          <GraduationCap className="w-4 h-4" />
+          <span>مساحة متابعة المتدربين والتواصل</span>
+          <span className="px-1.5 py-0.5 text-[10px] font-mono-num rounded-full bg-black/15 dark:bg-white/15">
+            {members.filter((m) => m.status === 'active' && (m.role === 'trainee' || m.role === 'paralegal')).length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveAdminTab('rules')}
+          className={`px-4 py-2 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeAdminTab === 'rules'
+              ? 'bg-emerald-800 dark:bg-emerald-700 text-white shadow-sm'
+              : 'bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-950 dark:text-emerald-200 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/60'
+          }`}
+        >
+          <ScrollText className="w-4 h-4" />
+          <span>قواعد العمل والتعليمات</span>
+        </button>
+      </div>
+
+      {activeAdminTab === 'schedules' ? (
+        <FirmSchedulePlannerPanel
+          firm={firm}
+          currentMember={currentMember}
+          members={members}
+          cases={cases}
+        />
+      ) : activeAdminTab === 'trainees' ? (
+        <TraineeWorkspacePanel
+          firm={firm}
+          currentMember={currentMember}
+          members={members}
+          cases={cases}
+          drafts={drafts}
+          appointments={appointments}
+          onRefreshFirmMembers={loadAll}
+          onOpenDraftInEditor={onOpenDraftInEditor}
+        />
+      ) : activeAdminTab === 'rules' ? (
+        <FirmWorkRulesPanel firm={firm} currentMember={currentMember} />
+      ) : (
+        <>
       {statusMsg && (
         <div className="p-3 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900/60 rounded-lg">
           {statusMsg}
@@ -177,6 +383,150 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
         <div className="p-3 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 rounded-lg">
           {error}
         </div>
+      )}
+
+      {/* Cloud Firm Profile & Unified Letterhead Settings */}
+      {perms.canManageFirm && (
+        <form
+          onSubmit={handleSaveFirmBranding}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-amber-800 dark:text-amber-400" />
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  بيانات المكتب والهوية الرسمية السحابية (الترويسة والشعار)
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  تُزامَن تلقائياً على مستوى المكتب وتُعتمد في العرائض والفواتير وكشوف الحساب وملفات القضايا.
+                </p>
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={savingBranding}
+              className="px-4 py-2 text-xs font-medium bg-amber-800 dark:bg-amber-600 text-white rounded-lg hover:bg-amber-900 flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{savingBranding ? 'جارٍ الحفظ السحابي...' : 'حفظ ومزامنة الهوية الرسمية'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">اسم المكتب</label>
+              <input
+                type="text"
+                required
+                value={firmName}
+                onChange={(e) => setFirmName(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">المدينة</label>
+              <input
+                type="text"
+                required
+                value={firmCity}
+                onChange={(e) => setFirmCity(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">رقم الترخيص</label>
+              <input
+                type="text"
+                value={firmLicense}
+                onChange={(e) => setFirmLicense(e.target.value)}
+                className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">العنوان</label>
+              <input
+                type="text"
+                value={firmAddress}
+                onChange={(e) => setFirmAddress(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">رقم الهاتف</label>
+              <input
+                type="text"
+                value={firmPhone}
+                onChange={(e) => setFirmPhone(e.target.value)}
+                className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">الترويسة الفرعية الرسمية</label>
+              <input
+                type="text"
+                value={lhSubtitle}
+                onChange={(e) => setLhSubtitle(e.target.value)}
+                placeholder="مثال: للمحاماة والتحكيم والاستشارات القانونية..."
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">نص الختم / التوقيع</label>
+              <input
+                type="text"
+                value={lhStampText}
+                onChange={(e) => setLhStampText(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">تذييل الصفحة الرسمي (Footer)</label>
+              <input
+                type="text"
+                value={lhFooterNote}
+                onChange={(e) => setLhFooterNote(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div className="flex items-center gap-3">
+              <ImageIcon className="w-4 h-4 text-amber-800 dark:text-amber-400 shrink-0" />
+              {lhLogoBase64 ? (
+                <img
+                  src={lhLogoBase64}
+                  alt="شعار المكتب"
+                  className="h-12 max-w-[130px] object-contain bg-white border border-slate-200 rounded p-1"
+                />
+              ) : (
+                <span className="text-slate-500 dark:text-slate-400">لم يتم رفع شعار للمكتب بعد.</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{lhLogoBase64 ? 'تغيير الشعار' : 'رفع شعار المكتب'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleFirmLogoSelect}
+                  className="hidden"
+                />
+              </label>
+              {lhLogoBase64 && (
+                <button
+                  type="button"
+                  onClick={() => setLhLogoBase64('')}
+                  className="px-2.5 py-1.5 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40"
+                >
+                  حذف الشعار
+                </button>
+              )}
+            </div>
+          </div>
+        </form>
       )}
 
       {/* MFA Settings & Current User Security */}
@@ -233,6 +583,7 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
               <option value="partner">الشريك</option>
               <option value="lawyer">المحامي</option>
               <option value="paralegal">المساعد القانوني</option>
+              <option value="trainee">متدرب قانوني</option>
               <option value="admin_staff">الموظف الإداري</option>
               <option value="billing">مسؤول الفوترة</option>
             </select>
@@ -327,6 +678,7 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
                               <option value="partner">الشريك</option>
                               <option value="lawyer">المحامي</option>
                               <option value="paralegal">المساعد القانوني</option>
+                              <option value="trainee">متدرب قانوني</option>
                               <option value="admin_staff">الموظف الإداري</option>
                               <option value="billing">مسؤول الفوترة</option>
                             </select>
@@ -425,6 +777,8 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -15,8 +15,12 @@ import {
   WifiOff,
   CalendarDays,
   Bell,
+  FileCheck,
+  MessageSquareQuote,
+  Settings,
+  LifeBuoy,
 } from 'lucide-react';
-import { getUpcoming48HourHearings } from './lib/caseAnalytics.ts';
+import { getUpcoming48HourHearings, type CaseHealthLevel } from './lib/caseAnalytics.ts';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, setGoogleCalendarAccessToken } from './lib/firebase.ts';
 import {
@@ -29,6 +33,7 @@ import {
   listAuditLogs,
   listCases,
   listClients,
+  listCustomClauses,
   listCustomLaws,
   listDrafts,
   listFirmMembers,
@@ -50,14 +55,20 @@ import { CalendarDiaryView } from './components/CalendarDiaryView.tsx';
 import { LegalLibraryView } from './components/LegalLibraryView.tsx';
 import { MultiAgentStudio } from './components/MultiAgentStudio.tsx';
 import { DraftEditorView } from './components/DraftEditorView.tsx';
+import { ContractBuilderView } from './components/ContractBuilderView.tsx';
+import { ConsultationsLibraryView } from './components/ConsultationsLibraryView.tsx';
 import { FirmAdminPanel } from './components/FirmAdminPanel.tsx';
 import { BillingView } from './components/BillingView.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
+import { HelpSupportView } from './components/HelpSupportView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import {
   ROLE_LABELS_AR,
   ROLE_PERMISSIONS,
   type AgentTrainingEntry,
   type AuditLog,
   type ClientRecord,
+  type CustomClause,
   type Firm,
   type FirmInvite,
   type FirmMember,
@@ -92,6 +103,7 @@ function AppWorkspace() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedCaseForJump, setSelectedCaseForJump] = useState<string | null>(null);
+  const [caseHealthFilterJump, setCaseHealthFilterJump] = useState<'all' | CaseHealthLevel>('all');
   const [editorSeed, setEditorSeed] = useState<{
     title: string;
     content: string;
@@ -106,6 +118,7 @@ function AppWorkspace() {
   const [cases, setCases] = useState<LegalCase[]>([]);
   const [drafts, setDrafts] = useState<LegalDraft[]>([]);
   const [customLaws, setCustomLaws] = useState<YemeniLegislation[]>([]);
+  const [customClauses, setCustomClauses] = useState<CustomClause[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [invoices, setInvoices] = useState<LegalInvoice[]>([]);
   const [appointments, setAppointments] = useState<LegalAppointment[]>([]);
@@ -113,6 +126,7 @@ function AppWorkspace() {
   const [caseSchedules, setCaseSchedules] = useState<FirmCaseScheduleBundle>({
     hearings: [],
     tasks: [],
+    timelineEvents: [],
   });
   const [calendarTokenVersion, setCalendarTokenVersion] = useState(0);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -159,6 +173,7 @@ function AppWorkspace() {
           firmCases,
           firmDrafts,
           firmLaws,
+          firmClauses,
           firmAppointments,
           firmTrainings,
         ] = await Promise.all([
@@ -168,6 +183,7 @@ function AppWorkspace() {
           listCases(firmId),
           listDrafts(firmId),
           listCustomLaws(firmId),
+          listCustomClauses(firmId),
           listAppointments(firmId),
           listAgentTrainings(firmId),
         ]);
@@ -190,6 +206,7 @@ function AppWorkspace() {
         setCases(firmCases);
         setDrafts(firmDrafts);
         setCustomLaws(firmLaws);
+        setCustomClauses(firmClauses);
         setAppointments(firmAppointments);
         setAgentTrainings(firmTrainings);
 
@@ -330,12 +347,16 @@ function AppWorkspace() {
     { id: 'cases', label: 'القضايا', icon: <Briefcase className="w-4 h-4" /> },
     { id: 'calendar', label: 'التقويم والمفكرة', icon: <CalendarDays className="w-4 h-4" /> },
     { id: 'library', label: 'المكتبة والبحث', icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'consultations', label: 'الاستشارات القانونية', icon: <MessageSquareQuote className="w-4 h-4" /> },
     { id: 'agents', label: 'الوكلاء الذكيون', icon: <Bot className="w-4 h-4" /> },
     { id: 'editor', label: 'محرر العرائض', icon: <FilePenLine className="w-4 h-4" /> },
+    { id: 'contracts', label: 'مولد العقود الذكي', icon: <FileCheck className="w-4 h-4" /> },
     ...(perms.canManageBillingView
       ? [{ id: 'billing' as NavTab, label: 'الفوترة والأتعاب', icon: <Receipt className="w-4 h-4" /> }]
       : []),
     { id: 'firm', label: 'إدارة المكتب', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'settings', label: 'الإعدادات', icon: <Settings className="w-4 h-4" /> },
+    { id: 'support', label: 'المساعدة والدعم', icon: <LifeBuoy className="w-4 h-4" /> },
   ];
 
   const activeNavLabel = navItems.find((n) => n.id === activeTab)?.label || '';
@@ -358,7 +379,7 @@ function AppWorkspace() {
           </p>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -392,7 +413,7 @@ function AppWorkspace() {
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">
           <div className="w-64 bg-white dark:bg-slate-900 h-full border-l border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between">
-            <div className="space-y-4">
+            <div className="space-y-4 overflow-y-auto flex-1">
               <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
                 <span className="text-sm font-bold text-slate-900 dark:text-slate-100">المساعد القانوني اليمني</span>
                 <button
@@ -424,12 +445,13 @@ function AppWorkspace() {
                 ))}
               </nav>
             </div>
-            <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div className="space-y-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <PWAInstallButton />
               <AppearanceControls compact />
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="w-full py-2 text-xs border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="w-full py-2.5 text-xs border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 تسجيل الخروج
               </button>
@@ -444,28 +466,32 @@ function AppWorkspace() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-3.5 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-30 h-14 lg:h-auto bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 lg:py-3.5 flex items-center justify-between gap-2 sm:gap-4 no-print">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg"
+              aria-label="فتح القائمة الجانبية"
+              className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 truncate">
+            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 sm:gap-2 truncate">
               <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeFirm.name}</span>
-              <span>/</span>
-              <span className="truncate">{activeNavLabel}</span>
+              <span className="hidden sm:inline">/</span>
+              <span className="hidden sm:inline truncate">{activeNavLabel}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <div className="hidden sm:block">
+              <PWAInstallButton compact />
+            </div>
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setShowNotifications(!showNotifications)}
-                className="relative p-2 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                className="relative min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 p-2 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center justify-center"
                 title="تنبيهات الجلسات والمدد خلال 48 ساعة"
               >
                 <Bell className="w-4 h-4" />
@@ -537,7 +563,7 @@ function AppWorkspace() {
           </div>
         </header>
 
-        <main className="flex-1 p-5 md:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-5 md:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
           {!isOnline && (
             <div className="mb-4 p-3 text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg flex items-center gap-2 no-print">
               <WifiOff className="w-4 h-4 shrink-0" />
@@ -564,10 +590,17 @@ function AppWorkspace() {
               invoices={invoices}
               appointments={appointments}
               caseSchedules={caseSchedules}
+              currentMember={currentMember}
               canManageBilling={perms.canManageBillingView}
               onNavigate={setActiveTab}
               onOpenCase={(cid) => {
+                setCaseHealthFilterJump('all');
                 setSelectedCaseForJump(cid);
+                setActiveTab('cases');
+              }}
+              onOpenCasesByHealth={(level) => {
+                setSelectedCaseForJump(null);
+                setCaseHealthFilterJump(level);
                 setActiveTab('cases');
               }}
             />
@@ -575,12 +608,14 @@ function AppWorkspace() {
 
           {activeTab === 'clients' && (
             <ClientsView
+              firm={activeFirm}
               firmId={activeFirm.id}
               currentMember={currentMember}
               clients={clients}
               cases={cases}
               onRefresh={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
               onOpenCase={(cid) => {
+                setCaseHealthFilterJump('all');
                 setSelectedCaseForJump(cid);
                 setActiveTab('cases');
               }}
@@ -589,19 +624,67 @@ function AppWorkspace() {
 
           {activeTab === 'cases' && (
             <CasesView
+              firm={activeFirm}
               firmId={activeFirm.id}
               currentMember={currentMember}
               clients={clients}
               cases={cases}
               members={members}
+              caseSchedules={caseSchedules}
+              appointments={appointments}
               initialSelectedCaseId={selectedCaseForJump}
+              initialHealthFilter={caseHealthFilterJump}
               onRefresh={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
-              onSendToDraftEditor={(c) => {
+              onSendToDraftEditor={(c, bundle) => {
+                const partiesBlock =
+                  c.parties && c.parties.length > 0 ? `\nالأطراف: ${c.parties.join(' · ')}` : '';
+                const scheduledHearings = (bundle?.hearings || []).filter(
+                  (h) => h.status === 'scheduled'
+                );
+                const hearingsBlock =
+                  scheduledHearings.length > 0
+                    ? `\n\nالجلسات المجدولة:\n${scheduledHearings
+                        .slice(0, 4)
+                        .map(
+                          (h) =>
+                            `- ${h.hearingDate}${h.nextAction ? `: ${h.nextAction}` : ''}`
+                        )
+                        .join('\n')}`
+                    : '';
+                const docsWithText = (bundle?.documents || []).filter(
+                  (d) => d.extractedText && d.extractedText.trim()
+                );
+                const docsBlock =
+                  docsWithText.length > 0
+                    ? `\n\nمقتطفات من مستندات القضية المرفقة:\n${docsWithText
+                        .slice(0, 3)
+                        .map(
+                          (d) =>
+                            `• ${d.title} (${d.fileName}):\n${(d.extractedText || '').trim().slice(0, 1200)}`
+                        )
+                        .join('\n\n')}`
+                    : '';
+
+                const trackingDetails = [
+                  c.judgeName ? `القاضي ناظر القضية: ${c.judgeName}` : '',
+                  c.followUpByName
+                    ? `المتابعة من قبل (${c.followUpMode === 'trainee' ? 'متدرب' : 'المحامي'}): ${c.followUpByName}`
+                    : '',
+                  c.nextHearingDate ? `موعد الجلسة القادمة: ${c.nextHearingDate}` : '',
+                  c.requiredLawyerAction ? `الإجراء المطلوب من المحامي: ${c.requiredLawyerAction}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+
                 setEditorSeed({
                   title: `مذكرة في القضية رقم ${c.caseNumber}`,
                   content: `الموضوع: مذكرة بشأن القضية رقم (${c.caseNumber}) - ${c.title}\nالمحكمة: ${
                     c.court
-                  }\nالموكل: ${c.clientName}\n\nالوقائع:\n${c.factsSummary || ''}\n\nالطلبات:\n`,
+                  }${c.circuit ? ` (${c.circuit})` : ''}\nالموكل: ${
+                    c.clientName
+                  }${partiesBlock}${trackingDetails ? `\n${trackingDetails}` : ''}\n\nالوقائع:\n${
+                    c.factsSummary || ''
+                  }${hearingsBlock}${docsBlock}\n\nالطلبات:\n`,
                   caseId: c.id,
                 });
                 setActiveTab('editor');
@@ -668,8 +751,40 @@ function AppWorkspace() {
               cases={cases}
               drafts={drafts}
               customLaws={customLaws}
+              customClauses={customClauses}
               initialDraftSeed={editorSeed}
+              agentTrainings={agentTrainings}
+              onNavigateToAgents={() => setActiveTab('agents')}
               onRefresh={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
+            />
+          )}
+
+          {activeTab === 'contracts' && (
+            <ContractBuilderView
+              firm={activeFirm}
+              currentMember={currentMember}
+              clients={clients}
+              cases={cases}
+              agentTrainings={agentTrainings}
+              onNavigateToAgents={() => setActiveTab('agents')}
+              onRefresh={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
+              onSendToEditor={(seed) => {
+                setEditorSeed(seed);
+                setActiveTab('editor');
+              }}
+            />
+          )}
+
+          {activeTab === 'consultations' && (
+            <ConsultationsLibraryView
+              firm={activeFirm}
+              currentMember={currentMember}
+              clients={clients}
+              cases={cases}
+              onSendToEditor={(seed) => {
+                setEditorSeed(seed);
+                setActiveTab('editor');
+              }}
             />
           )}
 
@@ -690,10 +805,131 @@ function AppWorkspace() {
               currentMember={currentMember}
               userProfile={userProfile}
               currentSessionId={sessionId}
+              cases={cases}
+              drafts={drafts}
+              appointments={appointments}
               onProfileUpdated={setUserProfile}
+              onFirmUpdated={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
+              onOpenDraftInEditor={(draftId) => {
+                const found = drafts.find((d) => d.id === draftId);
+                if (found) {
+                  setEditorSeed({
+                    title: found.title,
+                    content: found.content,
+                    caseId: found.caseId,
+                    citations: found.citations,
+                  });
+                }
+                setActiveTab('editor');
+              }}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              firm={activeFirm}
+              currentMember={currentMember}
+              userProfile={userProfile}
+              clients={clients}
+              cases={cases}
+              drafts={drafts}
+              invoices={invoices}
+              appointments={appointments}
+              customLaws={customLaws}
+              customClauses={customClauses}
+              agentTrainings={agentTrainings}
+              onProfileUpdated={setUserProfile}
+              onNavigate={setActiveTab}
+            />
+          )}
+
+          {activeTab === 'support' && (
+            <HelpSupportView
+              firm={activeFirm}
+              currentMember={currentMember}
+              userProfile={userProfile}
+              clients={clients}
+              cases={cases}
+              drafts={drafts}
+              agentTrainings={agentTrainings}
+              onNavigate={setActiveTab}
+              onRefresh={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
+              onSendToEditor={(seed) => {
+                setEditorSeed(seed);
+                setActiveTab('editor');
+              }}
             />
           )}
         </main>
+
+        {/* Mobile Thumb-Zone Bottom Tab Bar */}
+        <nav
+          aria-label="التنقل السريع للهاتف"
+          className="fixed bottom-0 left-0 right-0 z-40 lg:hidden bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe no-print"
+        >
+          <div className="grid grid-cols-5 h-14">
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+                activeTab === 'dashboard'
+                  ? 'text-amber-800 dark:text-amber-400 font-bold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <LayoutDashboard className="w-5 h-5" />
+              <span>الرئيسية</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('cases')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+                activeTab === 'cases'
+                  ? 'text-amber-800 dark:text-amber-400 font-bold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Briefcase className="w-5 h-5" />
+              <span>القضايا</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('calendar')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+                activeTab === 'calendar'
+                  ? 'text-amber-800 dark:text-amber-400 font-bold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <CalendarDays className="w-5 h-5" />
+              <span>التقويم</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('editor')}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+                activeTab === 'editor'
+                  ? 'text-amber-800 dark:text-amber-400 font-bold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <FilePenLine className="w-5 h-5" />
+              <span>المحرر</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+                mobileMenuOpen
+                  ? 'text-amber-800 dark:text-amber-400 font-bold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Menu className="w-5 h-5" />
+              <span>المزيد</span>
+            </button>
+          </div>
+        </nav>
       </div>
     </div>
   );

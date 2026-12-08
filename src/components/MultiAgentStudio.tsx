@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
-import { listAgentLogs, logAgentExecution } from '../services/firmService.ts';
+import { listAgentLogs, loadCaseBundle, logAgentExecution } from '../services/firmService.ts';
 import { AgentTrainingPanel } from './AgentTrainingPanel.tsx';
 import {
   ROLE_PERMISSIONS,
@@ -93,13 +93,21 @@ const DEFAULT_AGENTS: AgentDescriptor[] = [
     specialty: 'متابعة المدد القانونية ومواعيد الاستئناف والنقض.',
     permissions: 'تنبيهات استرشادية للمواعيد',
   },
+  {
+    id: 'petition_evaluator',
+    nameAr: 'وكيل مقيم العرائض (Petition Evaluator)',
+    nameEn: 'Petition Evaluator Agent',
+    specialty: 'تقييم العرائض والمذكرات القانونية، فحص استيفائها للمتطلبات الشكلية والموضوعية، واقتراح التعديلات والتطوير.',
+    permissions: 'تقييم العرائض واقتراح تعديلات وتحسينات للمحامي',
+  },
 ];
 
 const PIPELINE_STEPS: Array<{ agentId: AgentId; label: string }> = [
   { agentId: 'research', label: '1. البحث المرجعي (RAG)' },
   { agentId: 'defense_strategy', label: '2. استراتيجية الدفاع والدفوع' },
   { agentId: 'drafting', label: '3. الصياغة القانونية' },
-  { agentId: 'legal_review', label: '4. التدقيق والمراجعة' },
+  { agentId: 'petition_evaluator', label: '4. مقيم العرائض وإبداء التعديلات' },
+  { agentId: 'legal_review', label: '5. التدقيق والمراجعة' },
 ];
 
 interface MultiAgentStudioProps {
@@ -153,6 +161,7 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
   const recTimerRef = useRef<number | null>(null);
 
   const [busy, setBusy] = useState(false);
+  const [loadingCaseContext, setLoadingCaseContext] = useState(false);
   const [pipelineStage, setPipelineStage] = useState('');
   const [pipelineResults, setPipelineResults] = useState<AgentExecutionResponse[]>([]);
   const [error, setError] = useState('');
@@ -181,15 +190,70 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
     };
   }, []);
 
-  const handleSelectCase = (cid: string) => {
+  const handleSelectCase = async (cid: string) => {
     setSelectedCaseId(cid);
     const c = cases.find((item) => item.id === cid);
-    if (c) {
-      setContextText(
-        `القضية رقم ${c.caseNumber} (${c.caseType}) أمام ${c.court}\nالعنوان: ${c.title}\nالموكل: ${
-          c.clientName
-        }\nالوقائع:\n${c.factsSummary || ''}`
-      );
+    if (!c) return;
+
+    const baseParts = [
+      `القضية رقم ${c.caseNumber} (${c.caseType}) أمام ${c.court}${c.circuit ? ` (${c.circuit})` : ''}`,
+      `العنوان: ${c.title}`,
+      `الموكل: ${c.clientName}`,
+      c.judgeName ? `القاضي الذي لديه القضية: ${c.judgeName}` : '',
+      c.followUpByName
+        ? `تتم المتابعة من قبل (${c.followUpMode === 'trainee' ? 'متدرب' : 'المحامي'}): ${c.followUpByName}`
+        : '',
+      c.nextHearingDate ? `موعد الجلسة القادمة: ${c.nextHearingDate}` : '',
+      c.requiredLawyerAction ? `الإجراء المطلوب من المحامي: ${c.requiredLawyerAction}` : '',
+      c.parties && c.parties.length > 0 ? `الأطراف: ${c.parties.join(' · ')}` : '',
+      `الوقائع:\n${c.factsSummary || ''}`,
+    ].filter(Boolean);
+    const baseText = baseParts.join('\n');
+    setContextText(baseText);
+
+    setLoadingCaseContext(true);
+    try {
+      const bundle = await loadCaseBundle(firmId, cid);
+      const extraSections: string[] = [];
+
+      const upcomingHearings = bundle.hearings.filter((h) => h.status === 'scheduled');
+      if (upcomingHearings.length > 0) {
+        extraSections.push(
+          'الجلسات المجدولة:\n' +
+            upcomingHearings
+              .slice(0, 4)
+              .map(
+                (h) =>
+                  `- ${h.hearingDate}${h.nextAction ? `: ${h.nextAction}` : ''}${
+                    h.notes ? ` (${h.notes})` : ''
+                  }`
+              )
+              .join('\n')
+        );
+      }
+
+      const docsWithText = bundle.documents.filter((d) => d.extractedText && d.extractedText.trim());
+      if (docsWithText.length > 0) {
+        let remainingBudget = 6000;
+        const docSnippets: string[] = [];
+        for (const d of docsWithText) {
+          if (remainingBudget <= 120) break;
+          const clean = (d.extractedText || '').trim().slice(0, Math.min(2000, remainingBudget));
+          docSnippets.push(`--- مستند: ${d.title} (${d.fileName}) ---\n${clean}`);
+          remainingBudget -= clean.length;
+        }
+        if (docSnippets.length > 0) {
+          extraSections.push(`مقتطفات من مستندات القضية المرفقة:\n${docSnippets.join('\n\n')}`);
+        }
+      }
+
+      if (extraSections.length > 0) {
+        setContextText(`${baseText}\n\n${extraSections.join('\n\n')}`);
+      }
+    } catch {
+      // Keep base case facts if bundle load fails
+    } finally {
+      setLoadingCaseContext(false);
     }
   };
 
@@ -369,7 +433,9 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
             ? `اقترح الدفوع الشكلية والموضوعية وخطة الدفاع استناداً إلى الوقائع والأسانيد المستخلصة: ${prompt.trim()}`
             : step.agentId === 'drafting'
             ? `قم بصياغة مسودة قانونية متكاملة استناداً إلى البحث والدفوع السابقة لطلب المحامي: ${prompt.trim()}`
-            : `دقق المسودة السابقة وتحقق من عدم وجود ادعاءات غير مسندة أو ثغرات إجرائية.`;
+            : step.agentId === 'petition_evaluator'
+            ? `قم بتقييم العريضة والمسودة المصوغة أعلاه، وافحص أركانها الشكلية والموضوعية، ورصد الثغرات واقترح التعديلات التطويرية: ${prompt.trim()}`
+            : `دقق المسودة السابقة وتحقق من اتساق الأسانيد وعدم وجود ادعاءات غير مسندة أو ثغرات إجرائية.`;
 
         const res = await callSingleAgent({
           agentId: step.agentId,
@@ -473,32 +539,52 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* 9 Agents Directory */}
+        {/* 10 Specialized Agents Directory */}
         <div className="lg:col-span-4 space-y-2">
-          {DEFAULT_AGENTS.map((ag) => (
-            <button
-              key={ag.id}
-              type="button"
-              onClick={() => setSelectedAgent(ag.id)}
-              className={`w-full text-right p-3.5 rounded-xl border transition-colors space-y-1 ${
-                selectedAgent === ag.id
-                  ? 'bg-slate-900 dark:bg-amber-700 text-white border-slate-900 dark:border-amber-600'
-                  : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold">{ag.nameAr}</span>
-                <Bot className="w-4 h-4 shrink-0 opacity-75" />
-              </div>
-              <p
-                className={`text-xs leading-relaxed ${
-                  selectedAgent === ag.id ? 'text-slate-300 dark:text-amber-100' : 'text-slate-500 dark:text-slate-400'
+          {DEFAULT_AGENTS.map((ag) => {
+            const trCount = agentTrainings.filter(
+              (t) => t.isActive && (t.targetAgentId === 'all' || t.targetAgentId === ag.id)
+            ).length;
+            return (
+              <button
+                key={ag.id}
+                type="button"
+                onClick={() => setSelectedAgent(ag.id)}
+                className={`w-full text-right p-3.5 rounded-xl border transition-colors space-y-1 ${
+                  selectedAgent === ag.id
+                    ? 'bg-slate-900 dark:bg-amber-700 text-white border-slate-900 dark:border-amber-600'
+                    : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {ag.specialty}
-              </p>
-            </button>
-          ))}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold">{ag.nameAr}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {trCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 text-[10px] rounded font-medium flex items-center gap-0.5 ${
+                          selectedAgent === ag.id
+                            ? 'bg-white/20 text-white'
+                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                        }`}
+                        title={`${trCount} قواعد وتوجيهات تدريبية نشطة من مسؤول المنصة`}
+                      >
+                        <GraduationCap className="w-3 h-3" />
+                        <span className="font-mono-num">{trCount}</span>
+                      </span>
+                    )}
+                    <Bot className="w-4 h-4 opacity-75" />
+                  </div>
+                </div>
+                <p
+                  className={`text-xs leading-relaxed ${
+                    selectedAgent === ag.id ? 'text-slate-300 dark:text-amber-100' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {ag.specialty}
+                </p>
+              </button>
+            );
+          })}
         </div>
 
         {/* Agent Execution Workspace */}
@@ -605,9 +691,46 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  المهمة / الاستفسار القانوني *
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    المهمة / الاستفسار القانوني *
+                  </label>
+                  {selectedAgent === 'petition_evaluator' && (
+                    <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                      <span className="text-slate-400">نماذج تجربة سريعة:</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrompt('تقييم صحيفة دعوى تجارية مطالبة بمستحقات مقاولة، وفحص الاختصاص والصفة والطلبات.');
+                          setContextText('مقدمة من: مقاول ضد شركة تجارية للمطالبة بمبلغ 12,000,000 ريال يمني عن أعمال تشطيب مع عدم تسليم الموقع في الموعد...');
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100"
+                      >
+                        صحيفة تجارية
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrompt('تقييم لائحة استئناف حكم مدني وفحص ميعاد الاستئناف (30 يوماً مادة 279 مرافعات) وأسباب القصور في التسبيب.');
+                          setContextText('استئناف على حكم ابتدائي صادر بتاريخ 2026/01/10 وتم التبليغ بتاريخ 2026/01/20، ينعى المستأنف على الحكم الخطأ في تطبيق القانون...');
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100"
+                      >
+                        لائحة استئناف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrompt('تقييم مذكرة دفوع شكلية قبل الخوض في الموضوع (المادة 185 مرافعات: الدفع بعدم الاختصاص وبطلان التكليف).');
+                          setContextText('مذكرة مقدمة من المدعى عليه يدفع فيها بعدم اختصاص المحكمة مكانياً نظراً لموطن المدعى عليه وخلو الصحيفة من التكليف بالحضور...');
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100"
+                      >
+                        دفوع شكلية
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <textarea
                   rows={3}
                   required
@@ -619,9 +742,16 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  الوقائع أو نص العقد / المسودة للمراجعة
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    الوقائع أو نص العقد / المسودة للمراجعة
+                  </label>
+                  {loadingCaseContext && (
+                    <span className="text-[11px] text-amber-800 dark:text-amber-400">
+                      جارٍ تحميل مستندات وجلسات القضية...
+                    </span>
+                  )}
+                </div>
                 <textarea
                   rows={4}
                   value={contextText}
@@ -785,7 +915,7 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                 {/* Handoff Bar to Next Agent */}
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
                   <span className="text-slate-500 dark:text-slate-400">تمرير التحليل إلى وكيل تالٍ:</span>
-                  {(['defense_strategy', 'drafting', 'legal_review', 'deadline'] as AgentId[])
+                  {(['defense_strategy', 'drafting', 'petition_evaluator', 'legal_review', 'deadline'] as AgentId[])
                     .filter((id) => id !== result.agentId)
                     .map((id) => {
                       const desc = DEFAULT_AGENTS.find((a) => a.id === id)!;

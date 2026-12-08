@@ -57,11 +57,11 @@ service cloud.firestore {
     }
 
     function canWriteLegalData(firmId) {
-      return isFirmMember(firmId) && firmRole(firmId) in ['owner', 'partner', 'lawyer', 'paralegal'];
+      return isFirmMember(firmId) && firmRole(firmId) in ['owner', 'partner', 'lawyer', 'paralegal', 'trainee'];
     }
 
     function canManageOperations(firmId) {
-      return isFirmMember(firmId) && firmRole(firmId) in ['owner', 'partner', 'lawyer', 'paralegal', 'admin_staff'];
+      return isFirmMember(firmId) && firmRole(firmId) in ['owner', 'partner', 'lawyer', 'paralegal', 'trainee', 'admin_staff'];
     }
 
     function canApproveDraft(firmId) {
@@ -89,13 +89,17 @@ service cloud.firestore {
 
     function isValidFirm(data, firmId) {
       return data.keys().hasAll(['id', 'name', 'city', 'ownerUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'licenseNumber', 'city', 'address', 'phone', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'licenseNumber', 'city', 'address', 'phone', 'letterheadSubtitle', 'letterheadFooterNote', 'letterheadStampText', 'letterheadLogoBase64', 'ownerUid', 'createdAt', 'updatedAt'])
         && data.id == firmId
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 200
         && isOptString(data, 'licenseNumber', 80)
         && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
         && isOptString(data, 'address', 300)
         && isOptString(data, 'phone', 40)
+        && isOptString(data, 'letterheadSubtitle', 250)
+        && isOptString(data, 'letterheadFooterNote', 350)
+        && isOptString(data, 'letterheadStampText', 180)
+        && (!('letterheadLogoBase64' in data) || (data.letterheadLogoBase64 is string && data.letterheadLogoBase64.size() <= 250000 && (data.letterheadLogoBase64 == '' || data.letterheadLogoBase64.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$'))))
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -107,7 +111,7 @@ service cloud.firestore {
         && data.uid == memberUid
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 150
-        && data.role in ['owner', 'partner', 'lawyer', 'paralegal', 'admin_staff', 'billing']
+        && data.role in ['owner', 'partner', 'lawyer', 'paralegal', 'trainee', 'admin_staff', 'billing']
         && data.status in ['active', 'suspended']
         && isOptString(data, 'inviteCode', 64)
         && data.joinedAt is timestamp
@@ -121,7 +125,7 @@ service cloud.firestore {
         && data.firmId == firmId
         && data.firmName is string && data.firmName.size() >= 2 && data.firmName.size() <= 200
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
-        && data.role in ['partner', 'lawyer', 'paralegal', 'admin_staff', 'billing']
+        && data.role in ['partner', 'lawyer', 'paralegal', 'trainee', 'admin_staff', 'billing']
         && data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64
         && data.invitedByUid is string && data.invitedByUid.size() >= 1 && data.invitedByUid.size() <= 128
         && data.status in ['pending', 'accepted', 'revoked']
@@ -158,18 +162,25 @@ service cloud.firestore {
 
     function isValidCase(data, caseId) {
       return data.keys().hasAll(['id', 'caseNumber', 'title', 'caseType', 'court', 'clientId', 'clientName', 'leadLawyerUid', 'leadLawyerName', 'registrationDate', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'caseNumber', 'title', 'caseType', 'court', 'circuit', 'parties', 'clientId', 'clientName', 'leadLawyerUid', 'leadLawyerName', 'registrationDate', 'status', 'factsSummary', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'caseNumber', 'title', 'caseType', 'court', 'circuit', 'judgeName', 'parties', 'tags', 'clientId', 'clientName', 'leadLawyerUid', 'leadLawyerName', 'followUpMode', 'followUpByUid', 'followUpByName', 'requiredLawyerAction', 'nextHearingDate', 'registrationDate', 'status', 'factsSummary', 'createdByUid', 'createdAt', 'updatedAt'])
         && data.id == caseId
         && data.caseNumber is string && data.caseNumber.size() >= 1 && data.caseNumber.size() <= 80
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 250
         && data.caseType is string && data.caseType.size() >= 2 && data.caseType.size() <= 80
         && data.court is string && data.court.size() >= 2 && data.court.size() <= 150
         && isOptString(data, 'circuit', 150)
+        && isOptString(data, 'judgeName', 150)
         && (!('parties' in data) || (data.parties is list && data.parties.size() <= 10 && (data.parties.size() == 0 || data.parties[0] is string)))
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string)))
         && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 128
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 200
         && data.leadLawyerUid is string && data.leadLawyerUid.size() >= 1 && data.leadLawyerUid.size() <= 128
         && data.leadLawyerName is string && data.leadLawyerName.size() >= 1 && data.leadLawyerName.size() <= 150
+        && (!('followUpMode' in data) || data.followUpMode in ['lawyer', 'trainee'])
+        && isOptString(data, 'followUpByUid', 128)
+        && isOptString(data, 'followUpByName', 150)
+        && isOptString(data, 'requiredLawyerAction', 500)
+        && isOptString(data, 'nextHearingDate', 40)
         && data.registrationDate is string && data.registrationDate.size() >= 4 && data.registrationDate.size() <= 40
         && data.status in ['active', 'pleading', 'adjourned', 'judgment_pending', 'closed', 'archived']
         && isOptString(data, 'factsSummary', 20000)
@@ -375,6 +386,102 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomClause(data, clauseId) {
+      return data.keys().hasAll(['id', 'title', 'category', 'content', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'category', 'content', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.id == clauseId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.category in ['preamble', 'formal_defense', 'legal_basis', 'requests', 'contract_clause', 'general']
+        && data.content is string && data.content.size() >= 2 && data.content.size() <= 15000
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 150
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTraineeTask(data, taskId) {
+      return data.keys().hasAll(['id', 'traineeUid', 'traineeName', 'title', 'instructions', 'priority', 'status', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'traineeUid', 'traineeName', 'title', 'instructions', 'caseId', 'caseNumber', 'caseTitle', 'priority', 'dueDate', 'status', 'traineeReport', 'ownerFeedback', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.id == taskId
+        && data.traineeUid is string && data.traineeUid.size() >= 1 && data.traineeUid.size() <= 128
+        && data.traineeName is string && data.traineeName.size() >= 1 && data.traineeName.size() <= 150
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 250
+        && data.instructions is string && data.instructions.size() <= 4000
+        && isOptString(data, 'caseId', 128)
+        && isOptString(data, 'caseNumber', 80)
+        && isOptString(data, 'caseTitle', 250)
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && isOptString(data, 'dueDate', 40)
+        && data.status in ['assigned', 'in_progress', 'submitted', 'revision_requested', 'approved']
+        && isOptString(data, 'traineeReport', 8000)
+        && isOptString(data, 'ownerFeedback', 4000)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 150
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTraineeMessage(data, messageId) {
+      return data.keys().hasAll(['id', 'traineeUid', 'traineeName', 'senderUid', 'senderName', 'senderRole', 'body', 'priority', 'readByOwner', 'readByTrainee', 'createdAt'])
+        && data.keys().hasOnly(['id', 'traineeUid', 'traineeName', 'senderUid', 'senderName', 'senderRole', 'body', 'priority', 'caseId', 'caseNumber', 'workItemId', 'readByOwner', 'readByTrainee', 'createdAt'])
+        && data.id == messageId
+        && data.traineeUid is string && data.traineeUid.size() >= 1 && data.traineeUid.size() <= 128
+        && data.traineeName is string && data.traineeName.size() >= 1 && data.traineeName.size() <= 150
+        && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 150
+        && data.senderRole in ['owner', 'partner', 'lawyer', 'paralegal', 'trainee', 'admin_staff', 'billing']
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.priority in ['normal', 'urgent']
+        && isOptString(data, 'caseId', 128)
+        && isOptString(data, 'caseNumber', 80)
+        && isOptString(data, 'workItemId', 128)
+        && data.readByOwner is bool
+        && data.readByTrainee is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFirmWorkRule(data, ruleId) {
+      return data.keys().hasAll(['id', 'title', 'category', 'audience', 'enforcement', 'content', 'isPinned', 'isActive', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'category', 'audience', 'enforcement', 'content', 'effectiveDate', 'isPinned', 'isActive', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.id == ruleId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.category in ['attendance', 'case_handling', 'drafting_standards', 'confidentiality', 'trainees', 'communications', 'financial', 'general']
+        && data.audience in ['all', 'lawyers_and_trainees', 'trainees_only', 'admin_and_billing']
+        && data.enforcement in ['mandatory', 'important', 'advisory']
+        && data.content is string && data.content.size() >= 2 && data.content.size() <= 8000
+        && isOptString(data, 'effectiveDate', 40)
+        && data.isPinned is bool
+        && data.isActive is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 150
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFirmWorkSchedule(data, scheduleId) {
+      return data.keys().hasAll(['id', 'itemType', 'title', 'scheduledDate', 'court', 'assignedLawyerName', 'requiredAction', 'status', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'itemType', 'title', 'scheduledDate', 'scheduledTime', 'court', 'circuit', 'assignedLawyerUid', 'assignedLawyerName', 'requiredAction', 'caseId', 'caseNumber', 'caseTitle', 'status', 'sentToTraineesNote', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.id == scheduleId
+        && data.itemType in ['hearing', 'work', 'followup', 'filing']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 250
+        && data.scheduledDate is string && data.scheduledDate.size() >= 4 && data.scheduledDate.size() <= 40
+        && isOptString(data, 'scheduledTime', 20)
+        && data.court is string && data.court.size() >= 2 && data.court.size() <= 200
+        && isOptString(data, 'circuit', 150)
+        && isOptString(data, 'assignedLawyerUid', 128)
+        && data.assignedLawyerName is string && data.assignedLawyerName.size() >= 1 && data.assignedLawyerName.size() <= 150
+        && data.requiredAction is string && data.requiredAction.size() >= 2 && data.requiredAction.size() <= 2000
+        && isOptString(data, 'caseId', 128)
+        && isOptString(data, 'caseNumber', 80)
+        && isOptString(data, 'caseTitle', 250)
+        && data.status in ['scheduled', 'in_progress', 'completed', 'postponed']
+        && isOptString(data, 'sentToTraineesNote', 150)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 150
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // User Profiles (strictly owner-only PII isolation)
@@ -438,7 +545,18 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'licenseNumber', 'city', 'address', 'phone', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'licenseNumber',
+          'city',
+          'address',
+          'phone',
+          'letterheadSubtitle',
+          'letterheadFooterNote',
+          'letterheadStampText',
+          'letterheadLogoBase64',
+          'updatedAt'
+        ]);
       allow delete: if false;
 
       // Firm Members & RBAC
@@ -562,7 +680,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            (existing().status != 'archived' && incoming().diff(existing()).affectedKeys().hasOnly(['caseNumber', 'title', 'caseType', 'court', 'circuit', 'parties', 'clientId', 'clientName', 'leadLawyerUid', 'leadLawyerName', 'registrationDate', 'status', 'factsSummary', 'updatedAt']))
+            (existing().status != 'archived' && incoming().diff(existing()).affectedKeys().hasOnly(['caseNumber', 'title', 'caseType', 'court', 'circuit', 'judgeName', 'parties', 'clientId', 'clientName', 'leadLawyerUid', 'leadLawyerName', 'followUpMode', 'followUpByUid', 'followUpByName', 'requiredLawyerAction', 'nextHearingDate', 'registrationDate', 'status', 'factsSummary', 'updatedAt']))
             || (isFirmAdmin(firmId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
           );
         allow delete: if isValidId(firmId) && isValidId(caseId) && isFirmAdmin(firmId);
@@ -617,7 +735,14 @@ service cloud.firestore {
             && isValidCaseDocument(incoming(), docId, caseId)
             && incoming().uploadedByUid == request.auth.uid
             && incoming().createdAt == request.time;
-          allow update: if false;
+          allow update: if isVerified() && isValidId(firmId) && isValidId(caseId) && isValidId(docId)
+            && canManageOperations(firmId)
+            && exists(/databases/$(database)/documents/firms/$(firmId)/cases/$(caseId))
+            && isValidCaseDocument(incoming(), docId, caseId)
+            && incoming().uploadedByUid == existing().uploadedByUid
+            && incoming().uploadedByName == existing().uploadedByName
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'fileName', 'mimeType', 'extractedText']);
           allow delete: if isValidId(firmId) && isValidId(caseId) && isValidId(docId) && isFirmAdmin(firmId);
         }
 
@@ -783,6 +908,130 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['targetAgentId', 'title', 'promptInstruction', 'extractedKnowledge', 'isActive', 'updatedAt']);
         allow delete: if isValidId(firmId) && isValidId(trainingId)
           && (isFirmAdmin(firmId) || (canWriteLegalData(firmId) && existing().createdByUid == request.auth.uid));
+      }
+
+      // Firm Custom Legal Clauses & Boilerplate Snippets Library
+      match /customClauses/{clauseId} {
+        allow get: if isValidId(firmId) && isValidId(clauseId) && isFirmMember(firmId);
+        allow list: if isFirmMember(firmId);
+        allow create: if isVerified() && isValidId(firmId) && isValidId(clauseId)
+          && canWriteLegalData(firmId)
+          && isValidCustomClause(incoming(), clauseId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(firmId) && isValidId(clauseId)
+          && canWriteLegalData(firmId)
+          && isValidCustomClause(incoming(), clauseId)
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'content', 'updatedAt']);
+        allow delete: if isValidId(firmId) && isValidId(clauseId)
+          && (isFirmAdmin(firmId) || (canWriteLegalData(firmId) && existing().createdByUid == request.auth.uid));
+      }
+
+      // Trainee Supervision Work Assignments
+      match /traineeTasks/{taskId} {
+        allow get: if isValidId(firmId) && isValidId(taskId)
+          && (isFirmAdmin(firmId) || (isFirmMember(firmId) && existing().traineeUid == request.auth.uid));
+        allow list: if isFirmAdmin(firmId)
+          || (isFirmMember(firmId) && existing().traineeUid == request.auth.uid);
+        allow create: if isVerified() && isValidId(firmId) && isValidId(taskId)
+          && isFirmAdmin(firmId)
+          && isValidTraineeTask(incoming(), taskId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'assigned'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(memberPath(firmId, incoming().traineeUid));
+        allow update: if isVerified() && isValidId(firmId) && isValidId(taskId)
+          && isValidTraineeTask(incoming(), taskId)
+          && incoming().id == existing().id
+          && incoming().traineeUid == existing().traineeUid
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isFirmAdmin(firmId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'instructions', 'caseId', 'caseNumber', 'caseTitle', 'priority', 'dueDate', 'status', 'ownerFeedback', 'updatedAt']))
+            || (isFirmMember(firmId)
+              && existing().traineeUid == request.auth.uid
+              && existing().status != 'approved'
+              && incoming().status in ['in_progress', 'submitted']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'traineeReport', 'updatedAt']))
+          );
+        allow delete: if isValidId(firmId) && isValidId(taskId) && isFirmAdmin(firmId);
+      }
+
+      // Firm Owner <-> Trainee Direct Supervision Messages
+      match /traineeMessages/{messageId} {
+        allow get: if isValidId(firmId) && isValidId(messageId)
+          && (isFirmAdmin(firmId) || (isFirmMember(firmId) && existing().traineeUid in [request.auth.uid, 'all']));
+        allow list: if isFirmAdmin(firmId)
+          || (isFirmMember(firmId) && existing().traineeUid in [request.auth.uid, 'all']);
+        allow create: if isVerified() && isValidId(firmId) && isValidId(messageId)
+          && isValidTraineeMessage(incoming(), messageId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            (isFirmAdmin(firmId) && (incoming().traineeUid == 'all' || exists(memberPath(firmId, incoming().traineeUid))))
+            || (isFirmMember(firmId) && incoming().traineeUid == request.auth.uid)
+          );
+        allow update: if isVerified() && isValidId(firmId) && isValidId(messageId)
+          && isValidTraineeMessage(incoming(), messageId)
+          && incoming().id == existing().id
+          && incoming().traineeUid == existing().traineeUid
+          && incoming().senderUid == existing().senderUid
+          && incoming().body == existing().body
+          && incoming().createdAt == existing().createdAt
+          && (
+            (isFirmAdmin(firmId) && incoming().diff(existing()).affectedKeys().hasOnly(['readByOwner']))
+            || (isFirmMember(firmId) && existing().traineeUid in [request.auth.uid, 'all'] && incoming().diff(existing()).affectedKeys().hasOnly(['readByTrainee']))
+          );
+        allow delete: if isValidId(firmId) && isValidId(messageId) && isFirmAdmin(firmId);
+      }
+
+      // Firm Work Rules & Internal Directives (Owner/Partner managed, Firm Member readable)
+      match /workRules/{ruleId} {
+        allow get: if isValidId(firmId) && isValidId(ruleId) && isFirmMember(firmId);
+        allow list: if isFirmMember(firmId);
+        allow create: if isVerified() && isValidId(firmId) && isValidId(ruleId)
+          && isFirmAdmin(firmId)
+          && isValidFirmWorkRule(incoming(), ruleId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(firmId) && isValidId(ruleId)
+          && isFirmAdmin(firmId)
+          && isValidFirmWorkRule(incoming(), ruleId)
+          && incoming().id == existing().id
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'audience', 'enforcement', 'content', 'effectiveDate', 'isPinned', 'isActive', 'updatedAt']);
+        allow delete: if isValidId(firmId) && isValidId(ruleId) && isFirmAdmin(firmId);
+      }
+
+      // Structured Firm Work & Hearing Schedules (Owner/Partner managed, Firm Member readable)
+      match /workSchedules/{scheduleId} {
+        allow get: if isValidId(firmId) && isValidId(scheduleId) && isFirmMember(firmId);
+        allow list: if isFirmMember(firmId);
+        allow create: if isVerified() && isValidId(firmId) && isValidId(scheduleId)
+          && isFirmAdmin(firmId)
+          && isValidFirmWorkSchedule(incoming(), scheduleId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(firmId) && isValidId(scheduleId)
+          && isFirmAdmin(firmId)
+          && isValidFirmWorkSchedule(incoming(), scheduleId)
+          && incoming().id == existing().id
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['itemType', 'title', 'scheduledDate', 'scheduledTime', 'court', 'circuit', 'assignedLawyerUid', 'assignedLawyerName', 'requiredAction', 'caseId', 'caseNumber', 'caseTitle', 'status', 'sentToTraineesNote', 'updatedAt']);
+        allow delete: if isValidId(firmId) && isValidId(scheduleId) && isFirmAdmin(firmId);
       }
     }
   }

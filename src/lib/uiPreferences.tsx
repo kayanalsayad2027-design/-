@@ -14,6 +14,27 @@ export interface FontPresetOption {
 
 export const THEME_STORAGE_KEY = 'yla_theme_mode';
 export const FONT_STORAGE_KEY = 'yla_font_preset';
+export const WORKSPACE_PREFS_STORAGE_KEY = 'yla_workspace_prefs';
+
+export interface WorkspacePreferences {
+  hearingReminderHours: 24 | 48 | 72 | 168;
+  appealAlertsEnabled: boolean;
+  includeBasmalahByDefault: boolean;
+  includeLetterheadOnPrint: boolean;
+  autoSaveOfflineDrafts: boolean;
+  compactTables: boolean;
+  defaultCity: string;
+}
+
+export const DEFAULT_WORKSPACE_PREFS: WorkspacePreferences = {
+  hearingReminderHours: 48,
+  appealAlertsEnabled: true,
+  includeBasmalahByDefault: true,
+  includeLetterheadOnPrint: true,
+  autoSaveOfflineDrafts: true,
+  compactTables: false,
+  defaultCity: '',
+};
 
 export const FONT_PRESET_OPTIONS: FontPresetOption[] = [
   {
@@ -77,6 +98,41 @@ export function resolveInitialFontPreset(): FontPresetId {
   return 'ibm_plex';
 }
 
+export function resolveInitialWorkspacePrefs(): WorkspacePreferences {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_PREFS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WorkspacePreferences>;
+      return {
+        hearingReminderHours:
+          parsed.hearingReminderHours === 24 ||
+          parsed.hearingReminderHours === 48 ||
+          parsed.hearingReminderHours === 72 ||
+          parsed.hearingReminderHours === 168
+            ? parsed.hearingReminderHours
+            : 48,
+        appealAlertsEnabled:
+          typeof parsed.appealAlertsEnabled === 'boolean' ? parsed.appealAlertsEnabled : true,
+        includeBasmalahByDefault:
+          typeof parsed.includeBasmalahByDefault === 'boolean'
+            ? parsed.includeBasmalahByDefault
+            : true,
+        includeLetterheadOnPrint:
+          typeof parsed.includeLetterheadOnPrint === 'boolean'
+            ? parsed.includeLetterheadOnPrint
+            : true,
+        autoSaveOfflineDrafts:
+          typeof parsed.autoSaveOfflineDrafts === 'boolean' ? parsed.autoSaveOfflineDrafts : true,
+        compactTables: typeof parsed.compactTables === 'boolean' ? parsed.compactTables : false,
+        defaultCity: typeof parsed.defaultCity === 'string' ? parsed.defaultCity : '',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_WORKSPACE_PREFS };
+}
+
 interface UiPreferencesContextValue {
   theme: ThemeMode;
   isDark: boolean;
@@ -84,6 +140,9 @@ interface UiPreferencesContextValue {
   toggleTheme: () => void;
   fontPreset: FontPresetId;
   setFontPreset: (preset: FontPresetId) => void;
+  workspacePrefs: WorkspacePreferences;
+  updateWorkspacePrefs: (updates: Partial<WorkspacePreferences>) => void;
+  resetAllPreferences: () => void;
 }
 
 const UiPreferencesContext = createContext<UiPreferencesContextValue>({
@@ -93,11 +152,17 @@ const UiPreferencesContext = createContext<UiPreferencesContextValue>({
   toggleTheme: () => {},
   fontPreset: 'ibm_plex',
   setFontPreset: () => {},
+  workspacePrefs: DEFAULT_WORKSPACE_PREFS,
+  updateWorkspacePrefs: () => {},
+  resetAllPreferences: () => {},
 });
 
 export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<ThemeMode>(resolveInitialTheme);
   const [fontPreset, setFontPresetState] = useState<FontPresetId>(resolveInitialFontPreset);
+  const [workspacePrefs, setWorkspacePrefs] = useState<WorkspacePreferences>(
+    resolveInitialWorkspacePrefs
+  );
 
   useEffect(() => {
     const root = document.documentElement;
@@ -120,6 +185,14 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, [fontPreset]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(WORKSPACE_PREFS_STORAGE_KEY, JSON.stringify(workspacePrefs));
+    } catch {
+      // ignore
+    }
+  }, [workspacePrefs]);
+
   const setTheme = useCallback((mode: ThemeMode) => {
     setThemeState(mode);
   }, []);
@@ -132,6 +205,16 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
     setFontPresetState(preset);
   }, []);
 
+  const updateWorkspacePrefs = useCallback((updates: Partial<WorkspacePreferences>) => {
+    setWorkspacePrefs((prev) => ({ ...prev, ...updates }));
+  }, []);
+
+  const resetAllPreferences = useCallback(() => {
+    setThemeState('light');
+    setFontPresetState('ibm_plex');
+    setWorkspacePrefs({ ...DEFAULT_WORKSPACE_PREFS });
+  }, []);
+
   const value = useMemo(
     () => ({
       theme,
@@ -140,8 +223,20 @@ export const UiPreferencesProvider: React.FC<{ children: React.ReactNode }> = ({
       toggleTheme,
       fontPreset,
       setFontPreset,
+      workspacePrefs,
+      updateWorkspacePrefs,
+      resetAllPreferences,
     }),
-    [fontPreset, setFontPreset, setTheme, theme, toggleTheme]
+    [
+      fontPreset,
+      resetAllPreferences,
+      setFontPreset,
+      setTheme,
+      theme,
+      toggleTheme,
+      updateWorkspacePrefs,
+      workspacePrefs,
+    ]
   );
 
   return (

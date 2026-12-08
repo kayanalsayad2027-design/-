@@ -2,6 +2,7 @@ import {
   CASE_STATUS_LABELS_AR,
   type CaseHearing,
   type CaseStatus,
+  type CaseTask,
   type LegalAppointment,
   type LegalCase,
 } from '../types/legal.ts';
@@ -359,5 +360,210 @@ export function getUpcoming48HourHearings(params: {
 
   return items.sort((a, b) => a.timestampMs - b.timestampMs);
 }
+
+export type CaseHealthLevel = 'green' | 'yellow' | 'red';
+
+export interface CaseHealthAssessment {
+  level: CaseHealthLevel;
+  labelAr: string;
+  summaryAr: string;
+  reasons: string[];
+  pendingTasksCount: number;
+  overdueTasksCount: number;
+  urgentTasksCount: number;
+  nextHearingDays: number | null;
+  nextHearingDate: string | null;
+}
+
+function calendarDaysBetweenIso(targetIso: string, baseIso: string): number | null {
+  const t = parseUtcDate(targetIso);
+  const b = parseUtcDate(baseIso);
+  if (!t || !b) return null;
+  return Math.round((t.getTime() - b.getTime()) / 86_400_000);
+}
+
+export function assessCaseHealth(params: {
+  legalCase: LegalCase;
+  hearings: CaseHearing[];
+  tasks: CaseTask[];
+  appointments?: LegalAppointment[];
+  nowMs?: number;
+}): CaseHealthAssessment {
+  const { legalCase, hearings, tasks, appointments = [], nowMs = Date.now() } = params;
+  const todayYemenIso = new Date(nowMs + 3 * 3600_000).toISOString().slice(0, 10);
+
+  const pendingTasks = tasks.filter(
+    (t) => t.caseId === legalCase.id && t.status !== 'completed'
+  );
+  let overdueTasksCount = 0;
+  let imminentTasksCount = 0;
+  let urgentTasksCount = 0;
+
+  for (const t of pendingTasks) {
+    if (t.priority === 'urgent') urgentTasksCount += 1;
+    const dueIso = extractIsoDate(t.dueDate);
+    if (dueIso) {
+      const diff = calendarDaysBetweenIso(dueIso, todayYemenIso);
+      if (diff !== null) {
+        if (diff < 0) overdueTasksCount += 1;
+        else if (diff <= 1) imminentTasksCount += 1;
+      }
+    }
+  }
+
+  // Collect scheduled hearings and statutory deadlines linked to this case
+  const upcomingDates: Array<{ date: string; diff: number; kind: 'hearing' | 'deadline' }> = [];
+  for (const h of hearings) {
+    if (h.caseId !== legalCase.id || h.status !== 'scheduled') continue;
+    const iso = extractIsoDate(h.hearingDate);
+    if (!iso) continue;
+    const diff = calendarDaysBetweenIso(iso, todayYemenIso);
+    if (diff !== null) upcomingDates.push({ date: iso, diff, kind: 'hearing' });
+  }
+  for (const apt of appointments) {
+    if (
+      apt.caseId !== legalCase.id ||
+      apt.status !== 'scheduled' ||
+      (apt.appointmentType !== 'hearing' && apt.appointmentType !== 'deadline')
+    ) {
+      continue;
+    }
+    const iso = extractIsoDate(apt.date);
+    if (!iso) continue;
+    const diff = calendarDaysBetweenIso(iso, todayYemenIso);
+    if (diff !== null) {
+      upcomingDates.push({
+        date: iso,
+        diff,
+        kind: apt.appointmentType === 'deadline' ? 'deadline' : 'hearing',
+      });
+    }
+  }
+
+  const directHearingIso = extractIsoDate(legalCase.nextHearingDate);
+  if (
+    directHearingIso &&
+    !upcomingDates.some((d) => d.kind === 'hearing' && d.date === directHearingIso)
+  ) {
+    const diff = calendarDaysBetweenIso(directHearingIso, todayYemenIso);
+    if (diff !== null) {
+      upcomingDates.push({ date: directHearingIso, diff, kind: 'hearing' });
+    }
+  }
+
+  upcomingDates.sort((a, b) => a.diff - b.diff);
+  const nearest = upcomingDates[0] || null;
+  const nextHearingDays = nearest ? nearest.diff : null;
+  const nextHearingDate = nearest ? nearest.date : null;
+
+  if (legalCase.status === 'closed' || legalCase.status === 'archived') {
+    if (pendingTasks.length === 0) {
+      return {
+        level: 'green',
+        labelAr: 'مستقرة',
+        summaryAr:
+          legalCase.status === 'archived'
+            ? 'ملف مؤرشف ومستقر'
+            : 'ملف مغلق ولا توجد مهام معلقة',
+        reasons: ['ملف القضية مغلق أو مؤرشف دون التزامات مفتوحة'],
+        pendingTasksCount: 0,
+        overdueTasksCount: 0,
+        urgentTasksCount: 0,
+        nextHearingDays: null,
+        nextHearingDate: null,
+      };
+    }
+  }
+
+  const reasons: string[] = [];
+  let level: CaseHealthLevel = 'green';
+
+  // Evaluate hearing/deadline proximity
+  if (nearest) {
+    const itemLabel = nearest.kind === 'deadline' ? 'موعد نهائي' : 'جلسة';
+    if (nearest.diff < 0) {
+      level = 'red';
+      reasons.push(`${itemLabel} متأخرة عن الموعد (${nearest.date})`);
+    } else if (nearest.diff === 0) {
+      level = 'red';
+      reasons.push(`${itemLabel} اليوم (${nearest.date})`);
+    } else if (nearest.diff === 1) {
+      level = 'red';
+      reasons.push(`${itemLabel} غداً (${nearest.date})`);
+    } else if (nearest.diff === 2) {
+      level = 'red';
+      reasons.push(`${itemLabel} خلال يومين (${nearest.date})`);
+    } else if (nearest.diff <= 7) {
+      if (level === 'green') level = 'yellow';
+      reasons.push(`أقرب ${itemLabel} خلال ${nearest.diff} أيام (${nearest.date})`);
+    }
+  }
+
+  // Evaluate pending & overdue tasks
+  if (overdueTasksCount > 0) {
+    level = 'red';
+    reasons.push(
+      overdueTasksCount === 1
+        ? 'مهمة متأخرة عن تاريخ الاستحقاق'
+        : `${overdueTasksCount} مهام متأخرة عن تاريخ الاستحقاق`
+    );
+  }
+  if (imminentTasksCount > 0) {
+    level = 'red';
+    reasons.push(
+      imminentTasksCount === 1
+        ? 'مهمة مستحقة خلال 24 ساعة'
+        : `${imminentTasksCount} مهام مستحقة خلال 24 ساعة`
+    );
+  }
+  if (urgentTasksCount > 0) {
+    level = 'red';
+    reasons.push(
+      urgentTasksCount === 1
+        ? 'توجد مهمة ذات أولوية عاجلة'
+        : `${urgentTasksCount} مهام ذات أولوية عاجلة`
+    );
+  }
+  if (pendingTasks.length >= 3) {
+    level = 'red';
+    reasons.push(`${pendingTasks.length} مهام معلقة تتطلب إنجازاً`);
+  } else if (pendingTasks.length > 0 && overdueTasksCount === 0 && imminentTasksCount === 0 && urgentTasksCount === 0) {
+    if (level === 'green') level = 'yellow';
+    reasons.push(
+      pendingTasks.length === 1
+        ? 'مهمة واحدة معلقة'
+        : 'مهمتان معلقتان قيد المتابعة'
+    );
+  }
+
+  if (legalCase.status === 'adjourned' && !nearest) {
+    if (level === 'green') level = 'yellow';
+    reasons.push('القضية مؤجلة ولم يُجدول موعد الجلسة القادمة');
+  }
+
+  if (reasons.length === 0) {
+    if (nearest) {
+      reasons.push(`أقرب جلسة بعد ${nearest.diff} يوماً ولا توجد مهام معلقة`);
+    } else {
+      reasons.push('لا توجد جلسات وشيكة أو مهام معلقة');
+    }
+  }
+
+  const labelAr =
+    level === 'red' ? 'حرج' : level === 'yellow' ? 'متابعة' : 'سليم';
+
+  return {
+    level,
+    labelAr,
+    summaryAr: reasons[0],
+    reasons,
+    pendingTasksCount: pendingTasks.length,
+    overdueTasksCount,
+    urgentTasksCount,
+    nextHearingDays,
+    nextHearingDate,
+  };
+}
+
 
 

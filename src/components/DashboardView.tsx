@@ -9,17 +9,24 @@ import {
   Search,
   FilePenLine,
   Bot,
+  ShieldAlert,
+  AlertTriangle,
+  CheckCircle2,
+  Bell,
 } from 'lucide-react';
+import { assessCaseHealth, type CaseHealthAssessment } from '../lib/caseAnalytics.ts';
 import type { FirmCaseScheduleBundle } from '../services/firmService.ts';
 import { CasesBreakdownChart } from './CasesBreakdownChart.tsx';
 import { WeeklyActivityChart } from './WeeklyActivityChart.tsx';
 import { UpcomingHearings48hSection } from './UpcomingHearings48hSection.tsx';
+import { toTimelineDate } from '../lib/caseTimeline.ts';
 import {
   APPOINTMENT_TYPE_LABELS_AR,
   CASE_STATUS_LABELS_AR,
   type AuditLog,
   type ClientRecord,
   type Firm,
+  type FirmMember,
   type LegalAppointment,
   type LegalCase,
   type LegalDraft,
@@ -32,10 +39,14 @@ export type NavTab =
   | 'cases'
   | 'calendar'
   | 'library'
+  | 'consultations'
   | 'agents'
   | 'editor'
+  | 'contracts'
   | 'billing'
-  | 'firm';
+  | 'firm'
+  | 'settings'
+  | 'support';
 
 interface DashboardViewProps {
   firm: Firm;
@@ -46,9 +57,11 @@ interface DashboardViewProps {
   invoices?: LegalInvoice[];
   appointments?: LegalAppointment[];
   caseSchedules?: FirmCaseScheduleBundle;
+  currentMember?: FirmMember;
   canManageBilling?: boolean;
   onNavigate: (tab: NavTab) => void;
   onOpenCase: (caseId: string) => void;
+  onOpenCasesByHealth?: (level: 'all' | 'red' | 'yellow' | 'green') => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -59,10 +72,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   auditLogs,
   invoices = [],
   appointments = [],
-  caseSchedules = { hearings: [], tasks: [] },
+  caseSchedules = { hearings: [], tasks: [], timelineEvents: [] },
+  currentMember,
   canManageBilling = false,
   onNavigate,
   onOpenCase,
+  onOpenCasesByHealth,
 }) => {
   const activeCases = cases.filter((c) => c.status !== 'closed' && c.status !== 'archived');
   const activeClients = clients.filter((c) => c.status === 'active');
@@ -93,6 +108,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ]
     .sort((a, b) => a.date.localeCompare(b.date))
     .slice(0, 5);
+
+  const healthAssessments = React.useMemo(() => {
+    const map = new Map<string, CaseHealthAssessment>();
+    for (const c of cases) {
+      map.set(
+        c.id,
+        assessCaseHealth({
+          legalCase: c,
+          hearings: caseSchedules.hearings.filter((h) => h.caseId === c.id),
+          tasks: caseSchedules.tasks.filter((t) => t.caseId === c.id),
+          appointments: appointments.filter((a) => a.caseId === c.id),
+        })
+      );
+    }
+    return map;
+  }, [cases, caseSchedules.hearings, caseSchedules.tasks, appointments]);
+
+  const redCases = cases.filter((c) => healthAssessments.get(c.id)?.level === 'red');
+  const yellowCases = cases.filter((c) => healthAssessments.get(c.id)?.level === 'yellow');
+  const greenCases = cases.filter((c) => healthAssessments.get(c.id)?.level === 'green');
+  const priorityAlertCases = [...redCases, ...yellowCases].slice(0, 4);
+
+  const timelineAlerts = React.useMemo(() => {
+    const rawEvents = caseSchedules.timelineEvents || [];
+    const isManagement =
+      currentMember?.role === 'owner' ||
+      currentMember?.role === 'partner' ||
+      currentMember?.role === 'admin_staff';
+    const filtered = rawEvents.filter((ev) => {
+      if (isManagement || !currentMember) return true;
+      return ev.leadLawyerUid === currentMember.uid || ev.followUpByUid === currentMember.uid;
+    });
+    const eventsToUse = filtered.length > 0 ? filtered : rawEvents;
+    return [...eventsToUse]
+      .sort((a, b) => {
+        const timeA = toTimelineDate(a.createdAt)?.getTime() || 0;
+        const timeB = toTimelineDate(b.createdAt)?.getTime() || 0;
+        return timeB - timeA;
+      })
+      .slice(0, 8);
+  }, [caseSchedules.timelineEvents, currentMember]);
 
   return (
     <div className="space-y-6">
@@ -198,6 +254,75 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
+      {/* Case Timeline Updates & Important Documents Notifications */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Bell className="w-5 h-5 text-amber-800 dark:text-amber-400" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                إشعارات وتنبيهات سجل الأحداث (التحديثات والمستندات)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                آخر التحديثات، المستندات المرفقة، وتغيرات الحالة في القضايا التي تتابعها
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 text-xs font-bold font-mono-num rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+            {timelineAlerts.length} تنبيهات حديثة
+          </span>
+        </div>
+
+        {timelineAlerts.length === 0 ? (
+          <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 text-center">
+            لا توجد تحديثات أو مستندات جديدة مسجلة في سجل الأحداث بالقضايا الحالية.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {timelineAlerts.map((ev) => {
+              const dt = toTimelineDate(ev.createdAt);
+              const dateStr = dt ? dt.toISOString().slice(0, 10) : '—';
+              const isDoc = ev.eventType.includes('document');
+              const isStatus = ev.eventType.includes('status');
+              return (
+                <button
+                  key={ev.id || `${ev.caseId}_${ev.summary}`}
+                  type="button"
+                  onClick={() => onOpenCase(ev.caseId)}
+                  className="text-right p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors flex items-start justify-between gap-3 group"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                        isDoc
+                          ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300'
+                          : isStatus
+                          ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300'
+                          : 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                      }`}>
+                        {isDoc ? 'مستند هام' : isStatus ? 'تحديث حالة' : 'حركة قضية'}
+                      </span>
+                      <span className="font-mono-num text-slate-500 dark:text-slate-400">
+                        قضية {ev.caseNumber}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-amber-700 dark:group-hover:text-amber-400 transition-colors leading-relaxed">
+                      {ev.summary}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      الموكل: {ev.clientName} · بواسطة: {ev.actorName}
+                    </p>
+                  </div>
+                  <span className="font-mono-num text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                    {dateStr}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Upcoming Judicial Hearings (Next 48 Hours + Auto-Reminders) */}
       <UpcomingHearings48hSection
         caseSchedules={caseSchedules}
@@ -205,6 +330,108 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onOpenCase={onOpenCase}
         onNavigateCalendar={() => onNavigate('calendar')}
       />
+
+      {/* Case Health & Risk Radar Card */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-5 h-5 text-amber-800 dark:text-amber-400" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                مؤشر صحة القضايا والتنبيهات المبكرة
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                رصد القضايا التي تقترب جلساتها أو لديها مهام متأخرة أو عاجلة معلقة
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => onOpenCasesByHealth ? onOpenCasesByHealth('red') : onNavigate('cases')}
+              className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-300 font-semibold hover:bg-red-100 dark:hover:bg-red-950/70 flex items-center gap-1.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-red-500" />
+              <span>حرج:</span>
+              <span className="font-mono-num">{redCases.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenCasesByHealth ? onOpenCasesByHealth('yellow') : onNavigate('cases')}
+              className="px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-semibold hover:bg-amber-100 dark:hover:bg-amber-950/70 flex items-center gap-1.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-500" />
+              <span>متابعة:</span>
+              <span className="font-mono-num">{yellowCases.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenCasesByHealth ? onOpenCasesByHealth('green') : onNavigate('cases')}
+              className="px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-950/70 flex items-center gap-1.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span>سليمة:</span>
+              <span className="font-mono-num">{greenCases.length}</span>
+            </button>
+          </div>
+        </div>
+
+        {priorityAlertCases.length === 0 ? (
+          <div className="p-4 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900/50 flex items-center gap-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>جميع القضايا النشطة حالياً في وضع سليم ولا توجد مواعيد حرجة أو مهام متأخرة.</span>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {priorityAlertCases.map((c) => {
+              const health = healthAssessments.get(c.id);
+              const isRed = health?.level === 'red';
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onOpenCase(c.id)}
+                  className={`text-right p-3.5 rounded-xl border transition-colors flex items-start justify-between gap-3 ${
+                    isRed
+                      ? 'bg-red-50/60 dark:bg-red-950/30 border-red-200 dark:border-red-900/60 hover:bg-red-100/70'
+                      : 'bg-amber-50/60 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 hover:bg-amber-100/70'
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <AlertTriangle
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isRed ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      />
+                      <span className="truncate">{c.title}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                      قضية <span className="font-mono-num">{c.caseNumber}</span> · {c.clientName}
+                    </p>
+                    <p
+                      className={`text-[11px] font-medium truncate ${
+                        isRed ? 'text-red-800 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {health?.summaryAr}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-bold px-2 py-0.5 rounded ${
+                      isRed
+                        ? 'bg-red-600 text-white'
+                        : 'bg-amber-600 text-white'
+                    }`}
+                  >
+                    {health?.labelAr}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Dashboard Analytics Charts (Recharts) */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">

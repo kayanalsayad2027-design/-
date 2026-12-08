@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Archive, RotateCcw, Edit3, FolderOpen } from 'lucide-react';
+import { Plus, Search, Archive, RotateCcw, Edit3, FolderOpen, Copy, Check, MessageSquare } from 'lucide-react';
+import { buildClientCaseFollowUpMessage, resolveFirmLetterhead } from '../lib/letterhead.ts';
 import { saveClient } from '../services/firmService.ts';
 import {
   CASE_STATUS_LABELS_AR,
   ROLE_PERMISSIONS,
   type ClientRecord,
+  type Firm,
   type FirmMember,
   type LegalCase,
 } from '../types/legal.ts';
 
 interface ClientsViewProps {
+  firm?: Firm;
   firmId: string;
   currentMember: FirmMember;
   clients: ClientRecord[];
@@ -19,6 +22,7 @@ interface ClientsViewProps {
 }
 
 export const ClientsView: React.FC<ClientsViewProps> = ({
+  firm,
   firmId,
   currentMember,
   clients,
@@ -33,6 +37,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ClientRecord | null>(null);
   const [selectedClient, setSelectedClient] = useState<ClientRecord | null>(null);
+  const [copiedFollowUp, setCopiedFollowUp] = useState(false);
 
   const [clientNumber, setClientNumber] = useState('');
   const [fullName, setFullName] = useState('');
@@ -430,6 +435,72 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     <p className="text-slate-600 dark:text-slate-400 leading-relaxed">{selectedClient.notes}</p>
                   </div>
                 )}
+                <div className="flex flex-wrap items-center gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!navigator.clipboard) return;
+                      const activeCases = linkedCases.filter(
+                        (cs) => cs.status !== 'closed' && cs.status !== 'archived'
+                      );
+                      const firstActive = activeCases[0];
+                      const msgText = buildClientCaseFollowUpMessage({
+                        firmName: firm?.name || resolveFirmLetterhead(firm).firmName,
+                        clientName: selectedClient.fullName,
+                        activeCasesCount: activeCases.length,
+                        nextCaseNumber: firstActive?.caseNumber,
+                        nextHearingDate: firstActive?.nextHearingDate,
+                      });
+                      await navigator.clipboard.writeText(msgText);
+                      setCopiedFollowUp(true);
+                      window.setTimeout(() => setCopiedFollowUp(false), 2500);
+                    }}
+                    className="flex-1 px-3 py-2 text-xs font-medium border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-950/70 flex items-center justify-center gap-1.5"
+                  >
+                    {copiedFollowUp ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>تم نسخ الرسالة</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>نسخ رسالة المتابعة</span>
+                      </>
+                    )}
+                  </button>
+                  {selectedClient.phone && (
+                    <a
+                      href={`https://api.whatsapp.com/send?phone=${(() => {
+                        const raw = selectedClient.phone.replace(/[^0-9]/g, '');
+                        if (raw.startsWith('967')) return raw;
+                        if (raw.startsWith('7') && raw.length === 9) return '967' + raw;
+                        return raw;
+                      })()}&text=${encodeURIComponent(
+                        buildClientCaseFollowUpMessage({
+                          firmName: firm?.name || resolveFirmLetterhead(firm).firmName,
+                          clientName: selectedClient.fullName,
+                          activeCasesCount: linkedCases.filter(
+                            (cs) => cs.status !== 'closed' && cs.status !== 'archived'
+                          ).length,
+                          nextCaseNumber: linkedCases.filter(
+                            (cs) => cs.status !== 'closed' && cs.status !== 'archived'
+                          )[0]?.caseNumber,
+                          nextHearingDate: linkedCases.filter(
+                            (cs) => cs.status !== 'closed' && cs.status !== 'archived'
+                          )[0]?.nextHearingDate,
+                        })
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg flex items-center justify-center gap-1.5 whitespace-nowrap shadow-sm"
+                      title="مراسلة الموكل مباشرة بمستجدات قضاياه عبر واتساب"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>واتساب</span>
+                    </a>
+                  )}
+                </div>
               </div>
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                 <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">

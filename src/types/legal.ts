@@ -3,6 +3,7 @@ export type FirmRole =
   | 'partner'
   | 'lawyer'
   | 'paralegal'
+  | 'trainee'
   | 'admin_staff'
   | 'billing';
 
@@ -11,6 +12,7 @@ export const ROLE_LABELS_AR: Record<FirmRole, string> = {
   partner: 'الشريك',
   lawyer: 'المحامي',
   paralegal: 'المساعد القانوني',
+  trainee: 'متدرب قانوني',
   admin_staff: 'الموظف الإداري',
   billing: 'مسؤول الفوترة',
 };
@@ -77,6 +79,18 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canViewAuditLogs: false,
     canManageBillingView: false,
   },
+  trainee: {
+    canManageFirm: false,
+    canManageMembers: false,
+    canManageClients: true,
+    canManageCases: true,
+    canManageHearingsAndTasks: true,
+    canCreateDrafts: true,
+    canApproveDrafts: false,
+    canRunAiAgents: true,
+    canViewAuditLogs: false,
+    canManageBillingView: false,
+  },
   admin_staff: {
     canManageFirm: false,
     canManageMembers: false,
@@ -122,7 +136,39 @@ export interface Firm {
   city: string;
   address?: string;
   phone?: string;
+  letterheadSubtitle?: string;
+  letterheadFooterNote?: string;
+  letterheadStampText?: string;
+  letterheadLogoBase64?: string;
   ownerUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type CustomClauseCategory =
+  | 'preamble'
+  | 'formal_defense'
+  | 'legal_basis'
+  | 'requests'
+  | 'contract_clause'
+  | 'general';
+
+export const CUSTOM_CLAUSE_CATEGORY_LABELS_AR: Record<CustomClauseCategory, string> = {
+  preamble: 'ديباجة وافتتاحية',
+  formal_defense: 'دفع شكلي / موضوعي',
+  legal_basis: 'تأصيل وتسبيب شرعي وقانوني',
+  requests: 'طلبات ختامية',
+  contract_clause: 'بند عقدي / اتفاقية',
+  general: 'صياغة عامة',
+};
+
+export interface CustomClause {
+  id: string;
+  title: string;
+  category: CustomClauseCategory;
+  content: string;
+  createdByUid: string;
+  createdByName: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -191,6 +237,13 @@ export const CASE_STATUS_LABELS_AR: Record<CaseStatus, string> = {
   archived: 'مؤرشفة',
 };
 
+export type CaseFollowUpMode = 'lawyer' | 'trainee';
+
+export const CASE_FOLLOWUP_MODE_LABELS_AR: Record<CaseFollowUpMode, string> = {
+  lawyer: 'المحامي نفسه',
+  trainee: 'أحد المتدربين لديه',
+};
+
 export interface LegalCase {
   id: string;
   caseNumber: string;
@@ -198,11 +251,18 @@ export interface LegalCase {
   caseType: string;
   court: string;
   circuit?: string;
+  judgeName?: string;
   parties?: string[];
+  tags?: string[];
   clientId: string;
   clientName: string;
   leadLawyerUid: string;
   leadLawyerName: string;
+  followUpMode?: CaseFollowUpMode;
+  followUpByUid?: string;
+  followUpByName?: string;
+  requiredLawyerAction?: string;
+  nextHearingDate?: string;
   registrationDate: string;
   status: CaseStatus;
   factsSummary?: string;
@@ -285,6 +345,7 @@ export interface YemeniLegislation {
   effectiveDate?: string;
   verificationStatus: 'verified' | 'needs_review';
   versionDate: string;
+  lastUpdatedDate: string;
   amendmentsNote?: string;
   relatedLaws?: string[];
   articles: LegalArticle[];
@@ -293,6 +354,8 @@ export interface YemeniLegislation {
   fileBase64?: string;
   fileSize?: number;
 }
+
+export type SearchMatchSource = 'hybrid' | 'semantic' | 'literal' | 'article';
 
 export interface LegalSearchResult {
   lawId: string;
@@ -305,11 +368,34 @@ export interface LegalSearchResult {
   effectiveDate?: string;
   verificationStatus: 'verified' | 'needs_review';
   versionDate: string;
+  lastUpdatedDate: string;
   amendmentsNote?: string;
   articleNumber: string;
   chapter?: string;
   text: string;
   score: number;
+  matchSource?: SearchMatchSource;
+  literalScore?: number;
+  semanticScore?: number;
+}
+
+export interface HybridSearchResponse {
+  results: LegalSearchResult[];
+  total: number;
+  ragAnswer?: {
+    summary: string;
+    detailedResult: string;
+    citedArticles: string[];
+    warnings: string[];
+  } | null;
+  searchMeta: {
+    mode: 'hybrid' | 'literal' | 'semantic' | 'article';
+    embeddingModel: string;
+    ragModel?: string;
+    semanticUsed: boolean;
+    totalIndexedArticles: number;
+    latencyMs: number;
+  };
 }
 
 export type LegalDocType =
@@ -358,7 +444,8 @@ export type AgentId =
   | 'contract_review'
   | 'ocr'
   | 'legal_review'
-  | 'deadline';
+  | 'deadline'
+  | 'petition_evaluator';
 
 export interface AgentDescriptor {
   id: AgentId;
@@ -509,3 +596,152 @@ export interface AgentTrainingEntry {
   updatedAt?: unknown;
 }
 
+export type TraineeWorkStatus =
+  | 'assigned'
+  | 'in_progress'
+  | 'submitted'
+  | 'revision_requested'
+  | 'approved';
+
+export const TRAINEE_WORK_STATUS_LABELS_AR: Record<TraineeWorkStatus, string> = {
+  assigned: 'مكلّف بها',
+  in_progress: 'قيد التنفيذ',
+  submitted: 'بانتظار مراجعة المالك',
+  revision_requested: 'تحتاج تعديل',
+  approved: 'معتمدة ومنجزة',
+};
+
+export interface TraineeWorkItem {
+  id: string;
+  traineeUid: string;
+  traineeName: string;
+  title: string;
+  instructions: string;
+  caseId?: string;
+  caseNumber?: string;
+  caseTitle?: string;
+  priority: 'low' | 'medium' | 'high' | 'urgent';
+  dueDate?: string;
+  status: TraineeWorkStatus;
+  traineeReport?: string;
+  ownerFeedback?: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TraineeMessage {
+  id: string;
+  traineeUid: string;
+  traineeName: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: FirmRole;
+  body: string;
+  priority: 'normal' | 'urgent';
+  caseId?: string;
+  caseNumber?: string;
+  workItemId?: string;
+  readByOwner: boolean;
+  readByTrainee: boolean;
+  createdAt?: unknown;
+}
+
+export type WorkRuleCategory =
+  | 'attendance'
+  | 'case_handling'
+  | 'drafting_standards'
+  | 'confidentiality'
+  | 'trainees'
+  | 'communications'
+  | 'financial'
+  | 'general';
+
+export const WORK_RULE_CATEGORY_LABELS_AR: Record<WorkRuleCategory, string> = {
+  attendance: 'الحضور والانضباط والدوام',
+  case_handling: 'إدارة القضايا وحضور الجلسات',
+  drafting_standards: 'معايير الصياغة ومراجعة العرائض',
+  confidentiality: 'السرية المهنية وأمن المعلومات',
+  trainees: 'ضوابط تدريب المتدربين وإشرافهم',
+  communications: 'التواصل مع الموكلين والمحاكم',
+  financial: 'الضوابط المالية والأتعاب',
+  general: 'تعليمات إدارية عامة',
+};
+
+export type WorkRuleAudience =
+  | 'all'
+  | 'lawyers_and_trainees'
+  | 'trainees_only'
+  | 'admin_and_billing';
+
+export const WORK_RULE_AUDIENCE_LABELS_AR: Record<WorkRuleAudience, string> = {
+  all: 'جميع أعضاء المكتب',
+  lawyers_and_trainees: 'المحامون والمتدربون',
+  trainees_only: 'المتدربون والمساعدون فقط',
+  admin_and_billing: 'الطاقم الإداري والمالي',
+};
+
+export type WorkRuleEnforcement = 'mandatory' | 'important' | 'advisory';
+
+export const WORK_RULE_ENFORCEMENT_LABELS_AR: Record<WorkRuleEnforcement, string> = {
+  mandatory: 'إلزامي قاطع',
+  important: 'توجيه مهم',
+  advisory: 'إرشادي وتنظيمي',
+};
+
+export interface FirmWorkRule {
+  id: string;
+  title: string;
+  category: WorkRuleCategory;
+  audience: WorkRuleAudience;
+  enforcement: WorkRuleEnforcement;
+  content: string;
+  effectiveDate?: string;
+  isPinned: boolean;
+  isActive: boolean;
+  createdByUid: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type WorkScheduleItemType = 'hearing' | 'work' | 'followup' | 'filing';
+
+export const WORK_SCHEDULE_TYPE_LABELS_AR: Record<WorkScheduleItemType, string> = {
+  hearing: 'جلسة محكمة',
+  work: 'عمل مكتبي / إجرائي',
+  followup: 'متابعة قضائية / إدارية',
+  filing: 'إيداع / تقديم مذكرة',
+};
+
+export type WorkScheduleStatus = 'scheduled' | 'in_progress' | 'completed' | 'postponed';
+
+export const WORK_SCHEDULE_STATUS_LABELS_AR: Record<WorkScheduleStatus, string> = {
+  scheduled: 'مجدول',
+  in_progress: 'قيد المتابعة',
+  completed: 'منجز',
+  postponed: 'مؤجل',
+};
+
+export interface FirmWorkScheduleItem {
+  id: string;
+  itemType: WorkScheduleItemType;
+  title: string;
+  scheduledDate: string;
+  scheduledTime?: string;
+  court: string;
+  circuit?: string;
+  assignedLawyerUid?: string;
+  assignedLawyerName: string;
+  requiredAction: string;
+  caseId?: string;
+  caseNumber?: string;
+  caseTitle?: string;
+  status: WorkScheduleStatus;
+  sentToTraineesNote?: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

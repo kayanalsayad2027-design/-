@@ -28,6 +28,10 @@
         "city": { "type": "string", "minLength": 2, "maxLength": 80 },
         "address": { "type": "string", "maxLength": 300 },
         "phone": { "type": "string", "maxLength": 40 },
+        "letterheadSubtitle": { "type": "string", "maxLength": 250 },
+        "letterheadFooterNote": { "type": "string", "maxLength": 350 },
+        "letterheadStampText": { "type": "string", "maxLength": 180 },
+        "letterheadLogoBase64": { "type": "string", "maxLength": 250000 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -42,7 +46,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
-        "role": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "admin_staff", "billing"] },
+        "role": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "trainee", "admin_staff", "billing"] },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "inviteCode": { "type": "string", "maxLength": 64 },
         "joinedAt": { "type": "string", "format": "date-time" },
@@ -59,7 +63,7 @@
         "firmId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "firmName": { "type": "string", "minLength": 2, "maxLength": 200 },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
-        "role": { "type": "string", "enum": ["partner", "lawyer", "paralegal", "admin_staff", "billing"] },
+        "role": { "type": "string", "enum": ["partner", "lawyer", "paralegal", "trainee", "admin_staff", "billing"] },
         "inviteCode": { "type": "string", "minLength": 6, "maxLength": 64 },
         "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
@@ -112,11 +116,17 @@
         "caseType": { "type": "string", "minLength": 2, "maxLength": 80 },
         "court": { "type": "string", "minLength": 2, "maxLength": 150 },
         "circuit": { "type": "string", "maxLength": 150 },
+        "judgeName": { "type": "string", "maxLength": 150 },
         "parties": { "type": "array" },
         "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
         "leadLawyerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "leadLawyerName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "followUpMode": { "type": "string", "enum": ["lawyer", "trainee"] },
+        "followUpByUid": { "type": "string", "maxLength": 128 },
+        "followUpByName": { "type": "string", "maxLength": 150 },
+        "requiredLawyerAction": { "type": "string", "maxLength": 500 },
+        "nextHearingDate": { "type": "string", "maxLength": 40 },
         "registrationDate": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["active", "pleading", "adjourned", "judgment_pending", "closed", "archived"] },
         "factsSummary": { "type": "string", "maxLength": 20000 },
@@ -357,6 +367,117 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "targetAgentId", "title", "sourceType", "promptInstruction", "extractedKnowledge", "isActive", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CustomClause": {
+      "title": "CustomClause",
+      "description": "Reusable office-specific legal preambles, defenses, citations, requests, and contract clauses",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["preamble", "formal_defense", "legal_basis", "requests", "contract_clause", "general"] },
+        "content": { "type": "string", "minLength": 2, "maxLength": 15000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "content", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "TraineeWorkItem": {
+      "title": "TraineeWorkItem",
+      "description": "Supervised legal task or assignment issued by the firm owner to a legal trainee with progress report and owner feedback",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "traineeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "traineeName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "instructions": { "type": "string", "maxLength": 4000 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "caseTitle": { "type": "string", "maxLength": 250 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["assigned", "in_progress", "submitted", "revision_requested", "approved"] },
+        "traineeReport": { "type": "string", "maxLength": 8000 },
+        "ownerFeedback": { "type": "string", "maxLength": 4000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "traineeUid", "traineeName", "title", "instructions", "priority", "status", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "TraineeMessage": {
+      "title": "TraineeMessage",
+      "description": "Direct supervision and communication message between the firm owner and trainees",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "traineeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "traineeName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "senderRole": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "trainee", "admin_staff", "billing"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "workItemId": { "type": "string", "maxLength": 128 },
+        "readByOwner": { "type": "boolean" },
+        "readByTrainee": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "traineeUid", "traineeName", "senderUid", "senderName", "senderRole", "body", "priority", "readByOwner", "readByTrainee", "createdAt"]
+    },
+    "FirmWorkRule": {
+      "title": "FirmWorkRule",
+      "description": "Internal law firm work rules, operating procedures, and directives defined by the firm owner",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["attendance", "case_handling", "drafting_standards", "confidentiality", "trainees", "communications", "financial", "general"] },
+        "audience": { "type": "string", "enum": ["all", "lawyers_and_trainees", "trainees_only", "admin_and_billing"] },
+        "enforcement": { "type": "string", "enum": ["mandatory", "important", "advisory"] },
+        "content": { "type": "string", "minLength": 2, "maxLength": 8000 },
+        "effectiveDate": { "type": "string", "maxLength": 40 },
+        "isPinned": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "category", "audience", "enforcement", "content", "isPinned", "isActive", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "FirmWorkScheduleItem": {
+      "title": "FirmWorkScheduleItem",
+      "description": "Structured law firm work and hearing schedule entries assigned to lawyers and exportable or dispatchable to trainees",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemType": { "type": "string", "enum": ["hearing", "work", "followup", "filing"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "scheduledDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "scheduledTime": { "type": "string", "maxLength": 20 },
+        "court": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "circuit": { "type": "string", "maxLength": 150 },
+        "assignedLawyerUid": { "type": "string", "maxLength": 128 },
+        "assignedLawyerName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "requiredAction": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "caseTitle": { "type": "string", "maxLength": 250 },
+        "status": { "type": "string", "enum": ["scheduled", "in_progress", "completed", "postponed"] },
+        "sentToTraineesNote": { "type": "string", "maxLength": 150 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "itemType", "title", "scheduledDate", "court", "assignedLawyerName", "requiredAction", "status", "createdByUid", "createdByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -439,6 +560,26 @@
     "/firms/{firmId}/agentTrainings/{trainingId}": {
       "schema": { "$ref": "#/entities/AgentTraining" },
       "description": "Firm-isolated AI agent training prompts and extracted multimodal knowledge"
+    },
+    "/firms/{firmId}/customClauses/{clauseId}": {
+      "schema": { "$ref": "#/entities/CustomClause" },
+      "description": "Reusable firm custom legal clauses and standard boilerplate templates"
+    },
+    "/firms/{firmId}/traineeTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TraineeWorkItem" },
+      "description": "Supervised legal work assignments from firm owner to trainees"
+    },
+    "/firms/{firmId}/traineeMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/TraineeMessage" },
+      "description": "Direct communication and supervision messages between firm owner and trainees"
+    },
+    "/firms/{firmId}/workRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/FirmWorkRule" },
+      "description": "Law firm internal work rules, compliance guidelines, and instructions defined by the firm owner"
+    },
+    "/firms/{firmId}/workSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/FirmWorkScheduleItem" },
+      "description": "Structured law firm tasks, court hearings, assigned lawyers, and required actions"
     }
   }
 }

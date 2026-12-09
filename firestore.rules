@@ -482,6 +482,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLegalConsultation(data, consultationId) {
+      return data.keys().hasAll(['id', 'category', 'title', 'question', 'expertAnswer', 'yemeniLawBasis', 'authorUid', 'authorName', 'tags', 'status', 'createdDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'category', 'title', 'question', 'expertAnswer', 'yemeniLawBasis', 'authorUid', 'authorName', 'clientId', 'clientName', 'caseId', 'caseNumber', 'tags', 'status', 'createdDate', 'createdAt', 'updatedAt'])
+        && data.id == consultationId
+        && data.category in ['commercial', 'labor', 'real_estate', 'civil', 'criminal', 'personal_status', 'arbitration']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 250
+        && data.question is string && data.question.size() >= 2 && data.question.size() <= 6000
+        && data.expertAnswer is string && data.expertAnswer.size() >= 2 && data.expertAnswer.size() <= 20000
+        && data.yemeniLawBasis is string && data.yemeniLawBasis.size() <= 2000
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 150
+        && isOptString(data, 'clientId', 128)
+        && isOptString(data, 'clientName', 200)
+        && isOptString(data, 'caseId', 128)
+        && isOptString(data, 'caseNumber', 80)
+        && data.tags is list && data.tags.size() <= 12 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 50))
+        && data.status in ['published', 'draft', 'verified']
+        && data.createdDate is string && data.createdDate.size() >= 4 && data.createdDate.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // User Profiles (strictly owner-only PII isolation)
@@ -1032,6 +1054,28 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['itemType', 'title', 'scheduledDate', 'scheduledTime', 'court', 'circuit', 'assignedLawyerUid', 'assignedLawyerName', 'requiredAction', 'caseId', 'caseNumber', 'caseTitle', 'status', 'sentToTraineesNote', 'updatedAt']);
         allow delete: if isValidId(firmId) && isValidId(scheduleId) && isFirmAdmin(firmId);
+      }
+
+      // Firm Legal Consultations Library (RAG-grounded advisory opinions)
+      match /consultations/{consultationId} {
+        allow get: if isValidId(firmId) && isValidId(consultationId) && isFirmMember(firmId);
+        allow list: if isFirmMember(firmId);
+        allow create: if isVerified() && isValidId(firmId) && isValidId(consultationId)
+          && canWriteLegalData(firmId)
+          && isValidLegalConsultation(incoming(), consultationId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(firmId) && isValidId(consultationId)
+          && canWriteLegalData(firmId)
+          && isValidLegalConsultation(incoming(), consultationId)
+          && incoming().id == existing().id
+          && incoming().authorUid == existing().authorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'question', 'expertAnswer', 'yemeniLawBasis', 'clientId', 'clientName', 'caseId', 'caseNumber', 'tags', 'status', 'updatedAt']);
+        allow delete: if isValidId(firmId) && isValidId(consultationId)
+          && (isFirmAdmin(firmId) || (canWriteLegalData(firmId) && existing().authorUid == request.auth.uid));
       }
     }
   }

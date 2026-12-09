@@ -896,7 +896,7 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
                             <span className="font-semibold text-slate-900 dark:text-slate-100">
-                              {cit.lawTitle} — المادة ({cit.articleNumber})
+                              {cit.lawTitle} — المادة (<span className="font-mono-num">{cit.articleNumber}</span>)
                             </span>
                             <span>
                               {cit.verificationStatus === 'verified'
@@ -905,7 +905,25 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                             </span>
                           </div>
                           <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{cit.text}</p>
-                          <p className="text-slate-500 dark:text-slate-400">المصدر: {cit.source}</p>
+                          <p className="text-slate-500 dark:text-slate-400 text-[11px]">
+                            المصدر: {cit.source} · آخر تحديث:{' '}
+                            <span className="font-mono-num text-slate-700 dark:text-slate-300">
+                              {cit.lastUpdatedDate}
+                            </span>
+                            {cit.matchSource && (
+                              <span>
+                                {' '}
+                                ·{' '}
+                                {cit.matchSource === 'hybrid'
+                                  ? 'تطابق هجين (RAG + حرفي)'
+                                  : cit.matchSource === 'semantic'
+                                  ? 'تطابق دلالي (RAG)'
+                                  : cit.matchSource === 'article'
+                                  ? 'برقم المادة'
+                                  : 'تطابق حرفي'}
+                              </span>
+                            )}
+                          </p>
                         </div>
                       ))}
                     </div>

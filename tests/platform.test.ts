@@ -104,6 +104,9 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
     // Structured firm work & hearing schedules
     expect(rules).toContain('function isValidFirmWorkSchedule(data, scheduleId)');
     expect(rules).toContain('match /workSchedules/{scheduleId}');
+    // Persisted firm legal consultations
+    expect(rules).toContain('function isValidLegalConsultation(data, consultationId)');
+    expect(rules).toContain('match /consultations/{consultationId}');
   });
 
   it('normalizes Arabic legal queries and retrieves verified Yemeni articles accurately (including Evidence, Penal & Advocates laws)', () => {
@@ -1166,6 +1169,67 @@ describe('Yemeni Legal Assistant — Core Security, RBAC, Search, Agents & Expor
       limit: 10,
     });
     expect(exactArticleFused[0].matchSource).toBe('article');
+  });
+
+  it('wires Hybrid RAG search into AI agents and exports firm consultations cleanly to RTL Word (.docx)', async () => {
+    const agentsSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/agents.ts'), 'utf8');
+    expect(agentsSrc).toContain('runHybridLegalSearch');
+    expect(agentsSrc).toContain('c.lastUpdatedDate');
+
+    const buf = await generateLegalDocxBuffer({
+      title: 'استشارة حول ميعاد استئناف حكم تجاري',
+      docType: 'مذكرة استشارة قانونية',
+      firmName: 'مكتب العدالة للمحاماة',
+      status: 'approved',
+      hideDraftBanner: true,
+      summaryRows: [
+        { label: 'التصنيف القانوني', value: 'عقود وشركات تجارية' },
+        { label: 'تاريخ الإعداد', value: '2026-12-09' },
+      ],
+      version: 1,
+      content: 'الرأي القانوني: ميعاد الاستئناف ستون يوماً وفق المادة (279) مرافعات.',
+      citations: ['قانون المرافعات رقم (40) لسنة 2002م — المادة (279)'],
+    });
+    const extracted = await extractDocxRawText(buf.toString('base64'));
+    expect(extracted).toContain('استشارة حول ميعاد استئناف حكم تجاري');
+    expect(extracted).toContain('ميعاد الاستئناف ستون يوماً');
+  });
+
+  it('upgrades ContractBuilderView to unified RTL DOCX export, AI contract review, and Firestore draft persistence', async () => {
+    const contractViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/ContractBuilderView.tsx'),
+      'utf8'
+    );
+    expect(contractViewSrc).toContain('/api/export/docx');
+    expect(contractViewSrc).toContain('/api/agents/execute');
+    expect(contractViewSrc).toContain('saveLegalDraft');
+    expect(contractViewSrc).not.toContain("from 'docx'");
+
+    const buf = await generateLegalDocxBuffer({
+      title: 'عقد تقديم خدمات تجارية واستشارية',
+      docType: 'عقد واتفاقية',
+      firmName: 'مكتب العدالة للمحاماة',
+      firmSubtitle: 'صنعاء · ترخيص 402',
+      footerNote: 'جميع الحقوق محفوظة',
+      stampText: 'ختم المكتب',
+      status: 'draft',
+      statusLabel: 'صياغة تعاقدية — عقد تقديم خدمات تجارية واستشارية',
+      hideDraftBanner: true,
+      summaryRows: [
+        { label: 'نوع العقد', value: 'عقد تقديم خدمات تجارية واستشارية' },
+        { label: 'الطرف الأول', value: 'شركة النور للتجارة' },
+        { label: 'الطرف الثاني', value: 'مكتب العدالة للمحاماة' },
+        { label: 'المقابل المالي', value: '1,500,000 ريال يمني' },
+      ],
+      version: 1,
+      content:
+        'بسم الله الرحمن الرحيم\nالبند الأول: تعتبر الديباجة والتمهيد جزءاً لا يتجزأ من هذا العقد.',
+      citations: ['القانون المدني والتجاري اليمني'],
+    });
+    const extracted = await extractDocxRawText(buf.toString('base64'));
+    expect(extracted).toContain('عقد تقديم خدمات تجارية واستشارية');
+    expect(extracted).toContain('شركة النور للتجارة');
+    expect(extracted).toContain('1,500,000 ريال يمني');
   });
 });
 

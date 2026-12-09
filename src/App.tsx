@@ -765,6 +765,7 @@ function AppWorkspace() {
               currentMember={currentMember}
               clients={clients}
               cases={cases}
+              customLaws={customLaws}
               agentTrainings={agentTrainings}
               onNavigateToAgents={() => setActiveTab('agents')}
               onRefresh={() => loadFirmWorkspace(activeFirm.id, firebaseUser.uid)}
@@ -781,6 +782,7 @@ function AppWorkspace() {
               currentMember={currentMember}
               clients={clients}
               cases={cases}
+              customLaws={customLaws}
               onSendToEditor={(seed) => {
                 setEditorSeed(seed);
                 setActiveTab('editor');

@@ -37,6 +37,7 @@ import {
   type InvoiceStatus,
   type LegalAppointment,
   type LegalCase,
+  type LegalConsultation,
   type LegalDraft,
   type LegalInvoice,
   type TimelineEvent,
@@ -2399,4 +2400,113 @@ export async function deleteFirmWorkScheduleItem(firmId: string, scheduleId: str
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// --- Firm Legal Consultations ---
+export async function listConsultations(firmId: string): Promise<LegalConsultation[]> {
+  const path = `firms/${firmId}/consultations`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('updatedAt', 'desc'), limit(80))
+    );
+    return snap.docs.map((d) => d.data() as LegalConsultation);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveConsultation(
+  firmId: string,
+  item: Omit<LegalConsultation, 'id' | 'createdDate' | 'createdAt' | 'updatedAt'> & {
+    id?: string;
+    createdDate?: string;
+  },
+  actorEmail: string
+): Promise<LegalConsultation> {
+  const isNew = !item.id;
+  const id = item.id || makeId('cons');
+  const path = `firms/${firmId}/consultations/${id}`;
+
+  const cleanTitle = item.title.trim().slice(0, 250);
+  const cleanQuestion = item.question.trim().slice(0, 6000);
+  const cleanAnswer = item.expertAnswer.trim().slice(0, 20000);
+  const cleanBasis = item.yemeniLawBasis.trim().slice(0, 2000);
+  const cleanAuthorName = item.authorName.trim().slice(0, 150) || 'محامي المكتب';
+  const cleanTags = item.tags
+    .map((t) => t.trim().slice(0, 50))
+    .filter(Boolean)
+    .slice(0, 12);
+  const cleanDate = (item.createdDate || new Date().toISOString().slice(0, 10)).slice(0, 40);
+
+  try {
+    if (isNew) {
+      const payload: LegalConsultation = {
+        id,
+        category: item.category,
+        title: cleanTitle,
+        question: cleanQuestion,
+        expertAnswer: cleanAnswer,
+        yemeniLawBasis: cleanBasis,
+        authorUid: item.authorUid,
+        authorName: cleanAuthorName,
+        ...(item.clientId ? { clientId: item.clientId.slice(0, 128) } : {}),
+        ...(item.clientName ? { clientName: item.clientName.trim().slice(0, 200) } : {}),
+        ...(item.caseId ? { caseId: item.caseId.slice(0, 128) } : {}),
+        ...(item.caseNumber ? { caseNumber: item.caseNumber.trim().slice(0, 80) } : {}),
+        tags: cleanTags,
+        status: item.status,
+        createdDate: cleanDate,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'firms', firmId, 'consultations', id), payload);
+      await logAudit(firmId, {
+        action: 'CONSULTATION_CREATED',
+        resourceType: 'consultation',
+        resourceId: id,
+        actorUid: item.authorUid,
+        actorEmail,
+        details: `حفظ استشارة قانونية: ${cleanTitle}`,
+      });
+      return payload;
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'consultations', id), {
+        category: item.category,
+        title: cleanTitle,
+        question: cleanQuestion,
+        expertAnswer: cleanAnswer,
+        yemeniLawBasis: cleanBasis,
+        clientId: (item.clientId || '').slice(0, 128),
+        clientName: (item.clientName || '').trim().slice(0, 200),
+        caseId: (item.caseId || '').slice(0, 128),
+        caseNumber: (item.caseNumber || '').trim().slice(0, 80),
+        tags: cleanTags,
+        status: item.status,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...item,
+        id,
+        title: cleanTitle,
+        question: cleanQuestion,
+        expertAnswer: cleanAnswer,
+        yemeniLawBasis: cleanBasis,
+        authorName: cleanAuthorName,
+        tags: cleanTags,
+        createdDate: cleanDate,
+      };
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteConsultation(firmId: string, consultationId: string): Promise<void> {
+  const path = `firms/${firmId}/consultations/${consultationId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'consultations', consultationId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 

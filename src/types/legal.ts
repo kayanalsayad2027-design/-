@@ -745,3 +745,52 @@ export interface FirmWorkScheduleItem {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export type ConsultationCategory =
+  | 'commercial'
+  | 'labor'
+  | 'real_estate'
+  | 'civil'
+  | 'criminal'
+  | 'personal_status'
+  | 'arbitration';
+
+export const CONSULTATION_CATEGORY_LABELS_AR: Record<ConsultationCategory, string> = {
+  commercial: 'عقود وشركات تجارية',
+  labor: 'منازعات وعقود العمل',
+  real_estate: 'عقارات وإيجارات',
+  civil: 'معاملات مدنية والتزامات',
+  criminal: 'دفاع وجنايات تجارية',
+  personal_status: 'أحوال شخصية وأسرية',
+  arbitration: 'تحكيم وتنفيذ أحكام',
+};
+
+export type ConsultationStatus = 'published' | 'draft' | 'verified';
+
+export const CONSULTATION_STATUS_LABELS_AR: Record<ConsultationStatus, string> = {
+  verified: 'معتمدة وموثقة',
+  published: 'منشورة بالمكتب',
+  draft: 'مسودة قيد المراجعة',
+};
+
+export interface LegalConsultation {
+  id: string;
+  category: ConsultationCategory;
+  title: string;
+  question: string;
+  expertAnswer: string;
+  yemeniLawBasis: string;
+  authorUid: string;
+  authorName: string;
+  clientId?: string;
+  clientName?: string;
+  caseId?: string;
+  caseNumber?: string;
+  tags: string[];
+  status: ConsultationStatus;
+  createdDate: string;
+  isStarterTemplate?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import { searchLegalLibrary } from '../src/lib/searchEngine.ts';
+import { runHybridLegalSearch } from './hybridSearch.ts';
 import {
   buildAgentTrainingInstructionBlock,
   detectTrainingSourceType,
@@ -184,24 +184,27 @@ export async function executeLegalAgent(params: ExecuteAgentParams): Promise<Age
     }
   }
 
-  // Step 1: Always run RAG retrieval first for grounded Yemeni legislation citations (including firm custom laws)
+  // Step 1: Always run Hybrid RAG retrieval (semantic vector + literal/article) first for grounded Yemeni legislation citations
   const ragQuery = `${prompt} ${effectiveContextText.slice(0, 450)}`.trim();
   const retrievedCitations: LegalSearchResult[] =
     agentId === 'ocr'
       ? []
-      : searchLegalLibrary({
-          query: ragQuery,
-          mode: 'hybrid',
-          customLaws,
-          limit: 8,
-        });
+      : (
+          await runHybridLegalSearch({
+            query: ragQuery,
+            mode: 'hybrid',
+            customLaws,
+            limit: 8,
+            includeRagSummary: false,
+          })
+        ).results;
 
   const ragContextBlock =
     retrievedCitations.length > 0
       ? retrievedCitations
           .map(
             (c, idx) =>
-              `[مرجع ${idx + 1}] ${c.lawTitle} (رقم ${c.lawNumber} لسنة ${c.year}) — المادة (${c.articleNumber}) — الحالة: ${
+              `[مرجع ${idx + 1}] ${c.lawTitle} (رقم ${c.lawNumber} لسنة ${c.year}) — المادة (${c.articleNumber}) — آخر تحديث: ${c.lastUpdatedDate} — الحالة: ${
                 c.verificationStatus === 'verified' ? 'نص موثق' : 'يتطلب مطابقة الجريدة الرسمية'
               } — المصدر: ${c.source}\nالنص: "${c.text}"`
           )

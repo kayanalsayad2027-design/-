@@ -4,8 +4,7 @@ export type FirmRole =
   | 'lawyer'
   | 'paralegal'
   | 'trainee'
-  | 'admin_staff'
-  | 'billing';
+  | 'admin_staff';
 
 export const ROLE_LABELS_AR: Record<FirmRole, string> = {
   owner: 'مالك المكتب',
@@ -14,7 +13,6 @@ export const ROLE_LABELS_AR: Record<FirmRole, string> = {
   paralegal: 'المساعد القانوني',
   trainee: 'متدرب قانوني',
   admin_staff: 'الموظف الإداري',
-  billing: 'مسؤول الفوترة',
 };
 
 export interface RolePermissionSet {
@@ -27,7 +25,6 @@ export interface RolePermissionSet {
   canApproveDrafts: boolean;
   canRunAiAgents: boolean;
   canViewAuditLogs: boolean;
-  canManageBillingView: boolean;
 }
 
 export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
@@ -41,7 +38,6 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canApproveDrafts: true,
     canRunAiAgents: true,
     canViewAuditLogs: true,
-    canManageBillingView: true,
   },
   partner: {
     canManageFirm: true,
@@ -53,7 +49,6 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canApproveDrafts: true,
     canRunAiAgents: true,
     canViewAuditLogs: true,
-    canManageBillingView: true,
   },
   lawyer: {
     canManageFirm: false,
@@ -65,7 +60,6 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canApproveDrafts: true,
     canRunAiAgents: true,
     canViewAuditLogs: false,
-    canManageBillingView: false,
   },
   paralegal: {
     canManageFirm: false,
@@ -77,7 +71,6 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canApproveDrafts: false,
     canRunAiAgents: true,
     canViewAuditLogs: false,
-    canManageBillingView: false,
   },
   trainee: {
     canManageFirm: false,
@@ -89,7 +82,6 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canApproveDrafts: false,
     canRunAiAgents: true,
     canViewAuditLogs: false,
-    canManageBillingView: false,
   },
   admin_staff: {
     canManageFirm: false,
@@ -101,19 +93,6 @@ export const ROLE_PERMISSIONS: Record<FirmRole, RolePermissionSet> = {
     canApproveDrafts: false,
     canRunAiAgents: false,
     canViewAuditLogs: false,
-    canManageBillingView: false,
-  },
-  billing: {
-    canManageFirm: false,
-    canManageMembers: false,
-    canManageClients: false,
-    canManageCases: false,
-    canManageHearingsAndTasks: false,
-    canCreateDrafts: false,
-    canApproveDrafts: false,
-    canRunAiAgents: false,
-    canViewAuditLogs: false,
-    canManageBillingView: true,
   },
 };
 
@@ -297,6 +276,8 @@ export interface CaseTask {
   updatedAt?: unknown;
 }
 
+export type CaseDocumentAttachmentType = 'word' | 'pdf' | 'image' | 'archive' | 'text';
+
 export interface CaseDocument {
   id: string;
   caseId: string;
@@ -305,8 +286,21 @@ export interface CaseDocument {
   fileName: string;
   mimeType?: string;
   extractedText?: string;
+  attachmentType?: CaseDocumentAttachmentType;
+  fileSizeBytes?: number;
+  hasStoredFile?: boolean;
+  chunkCount?: number;
   uploadedByUid: string;
   uploadedByName: string;
+  createdAt?: unknown;
+}
+
+export interface CaseDocumentChunk {
+  id: string;
+  docId: string;
+  index: number;
+  data: string;
+  createdByUid: string;
   createdAt?: unknown;
 }
 
@@ -502,33 +496,6 @@ export interface OfflineDraftMutation {
   savedAtIso: string;
 }
 
-export type InvoiceStatus = 'pending' | 'partial' | 'paid' | 'cancelled';
-
-export const INVOICE_STATUS_LABELS_AR: Record<InvoiceStatus, string> = {
-  pending: 'مستحقة',
-  partial: 'مدفوعة جزئياً',
-  paid: 'مدفوعة بالكامل',
-  cancelled: 'ملغاة',
-};
-
-export interface LegalInvoice {
-  id: string;
-  invoiceNumber: string;
-  clientId: string;
-  clientName: string;
-  caseId?: string;
-  caseTitle?: string;
-  description: string;
-  amount: number;
-  paidAmount: number;
-  currency: 'YER' | 'SAR' | 'USD';
-  dueDate: string;
-  status: InvoiceStatus;
-  createdByUid: string;
-  createdAt?: unknown;
-  updatedAt?: unknown;
-}
-
 export type AppointmentType =
   | 'hearing'
   | 'deadline'
@@ -655,7 +622,6 @@ export type WorkRuleCategory =
   | 'confidentiality'
   | 'trainees'
   | 'communications'
-  | 'financial'
   | 'general';
 
 export const WORK_RULE_CATEGORY_LABELS_AR: Record<WorkRuleCategory, string> = {
@@ -665,7 +631,6 @@ export const WORK_RULE_CATEGORY_LABELS_AR: Record<WorkRuleCategory, string> = {
   confidentiality: 'السرية المهنية وأمن المعلومات',
   trainees: 'ضوابط تدريب المتدربين وإشرافهم',
   communications: 'التواصل مع الموكلين والمحاكم',
-  financial: 'الضوابط المالية والأتعاب',
   general: 'تعليمات إدارية عامة',
 };
 
@@ -673,13 +638,13 @@ export type WorkRuleAudience =
   | 'all'
   | 'lawyers_and_trainees'
   | 'trainees_only'
-  | 'admin_and_billing';
+  | 'admin_staff';
 
 export const WORK_RULE_AUDIENCE_LABELS_AR: Record<WorkRuleAudience, string> = {
   all: 'جميع أعضاء المكتب',
   lawyers_and_trainees: 'المحامون والمتدربون',
   trainees_only: 'المتدربون والمساعدون فقط',
-  admin_and_billing: 'الطاقم الإداري والمالي',
+  admin_staff: 'الطاقم الإداري',
 };
 
 export type WorkRuleEnforcement = 'mandatory' | 'important' | 'advisory';
@@ -794,3 +759,294 @@ export interface LegalConsultation {
   updatedAt?: unknown;
 }
 
+export interface JudicialPrecedent {
+  id: string;
+  circuit: string; // الدائرة التجارية، الدائرة المدنية، إلخ
+  decisionNumber: string;
+  year: number;
+  principleTitle: string;
+  principleSummary: string;
+  legalBasis: string;
+  tags: string[];
+  publishedDate: string;
+}
+
+export interface FirmExpense {
+  id: string;
+  caseId?: string;
+  caseNumber?: string;
+  title: string;
+  category: 'court_fee' | 'expert_fee' | 'travel' | 'translation' | 'misc';
+  amount: number;
+  currency: 'YER' | 'USD';
+  paidBy: string;
+  date: string;
+  notes?: string;
+  createdByUid: string;
+}
+
+export interface WhatsAppReminderLog {
+  id: string;
+  clientName: string;
+  phone: string;
+  message: string;
+  sentAt: string;
+  status: 'sent' | 'pending';
+}
+
+export interface LegalBookmark {
+  id: string;
+  lawId: string;
+  lawTitle: string;
+  lawNumber: string;
+  year: number;
+  legislationType: LegislationType;
+  articleNumber: string;
+  chapter?: string;
+  text: string;
+  source: string;
+  lastUpdatedDate: string;
+  verificationStatus: 'verified' | 'needs_review';
+  note?: string;
+  bookmarkedAt: string;
+}
+
+export interface CourtFeeItem {
+  id: string;
+  claimType: 'civil_commercial' | 'labor' | 'real_estate' | 'execution' | 'summary';
+  claimAmount: number;
+  currency: 'YER' | 'USD';
+  baseFee: number;
+  expertDeposit?: number;
+  stampAndStationery: number;
+  totalFee: number;
+  calculatedAt: string;
+  notes?: string;
+}
+
+export interface ClientPortalToken {
+  id: string;
+  clientId: string;
+  clientName: string;
+  pinCode: string;
+  activeCasesCount: number;
+  expiresAt: string;
+  lastAccessAt?: string;
+}
+
+export interface PetitionWizardData {
+  id: string;
+  templateType: 'petition' | 'defense' | 'appeal' | 'warning' | 'contract';
+  title: string;
+  clientName: string;
+  opponentName: string;
+  courtName: string;
+  claimSubject: string;
+  legalBasis: string;
+  requestedRelief: string;
+  generatedContent: string;
+  createdAt: string;
+}
+
+// --- Client Billing, Fee Agreements & Receipts ---
+export type FeeCurrency = 'YER' | 'USD' | 'SAR';
+
+export const FEE_CURRENCY_LABELS_AR: Record<FeeCurrency, string> = {
+  YER: 'ريال يمني',
+  USD: 'دولار أمريكي',
+  SAR: 'ريال سعودي',
+};
+
+export type FeeAgreementType = 'fixed' | 'milestone' | 'retainer' | 'percentage';
+
+export const FEE_AGREEMENT_TYPE_LABELS_AR: Record<FeeAgreementType, string> = {
+  fixed: 'أتعاب مقطوعة شاملة',
+  milestone: 'أتعاب على مراحل / دفعات',
+  retainer: 'عقد استشارات وتمثيل دوري',
+  percentage: 'نسبة متفق عليها من المحكوم به',
+};
+
+export type FeeAgreementStatus = 'active' | 'partially_paid' | 'paid' | 'cancelled';
+
+export const FEE_AGREEMENT_STATUS_LABELS_AR: Record<FeeAgreementStatus, string> = {
+  active: 'ساري ولم يُسدد بعد',
+  partially_paid: 'مسدد جزئياً',
+  paid: 'مسدد بالكامل',
+  cancelled: 'ملغى',
+};
+
+export type PaymentMethodType = 'cash' | 'bank_transfer' | 'cheque' | 'wallet';
+
+export const PAYMENT_METHOD_LABELS_AR: Record<PaymentMethodType, string> = {
+  cash: 'نقداً (صندوق المكتب)',
+  bank_transfer: 'حوالة / إيداع بنكي',
+  cheque: 'شيك مصرفي',
+  wallet: 'محفظة إلكترونية / صرافة',
+};
+
+export interface FeeAgreement {
+  id: string;
+  agreementNumber: string;
+  clientId: string;
+  clientName: string;
+  caseId?: string;
+  caseNumber?: string;
+  title: string;
+  agreementType: FeeAgreementType;
+  totalAmount: number;
+  currency: FeeCurrency;
+  status: FeeAgreementStatus;
+  signedDate: string;
+  dueDate?: string;
+  notes?: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FeePayment {
+  id: string;
+  receiptNumber: string;
+  agreementId: string;
+  agreementTitle?: string;
+  clientId: string;
+  clientName: string;
+  caseId?: string;
+  caseNumber?: string;
+  amount: number;
+  currency: FeeCurrency;
+  paymentMethod: PaymentMethodType;
+  paymentDate: string;
+  receivedByName: string;
+  notes?: string;
+  createdByUid: string;
+  createdAt?: unknown;
+}
+
+// --- Powers of Attorney Registry ---
+export type PowerOfAttorneyType = 'general' | 'special' | 'corporate';
+
+export const POA_TYPE_LABELS_AR: Record<PowerOfAttorneyType, string> = {
+  general: 'وكالة عامة',
+  special: 'وكالة خاصة بقضية / معاملة',
+  corporate: 'وكالة شركة / مؤسسة تجارية',
+};
+
+export type PowerOfAttorneyAuthority =
+  | 'litigation'
+  | 'settlement'
+  | 'admission'
+  | 'collection'
+  | 'waiver'
+  | 'appeal'
+  | 'cassation'
+  | 'arbitration'
+  | 'delegation';
+
+export const POA_AUTHORITY_LABELS_AR: Record<PowerOfAttorneyAuthority, string> = {
+  litigation: 'المرافعة والمدافعة وتقديم العرائض',
+  settlement: 'الصلح والتسوية الودية',
+  admission: 'الإقرار واليمين',
+  collection: 'قبض المبالغ والشيكات والتنفيذ',
+  waiver: 'التنازل والإسقاط والترك',
+  appeal: 'الاستئناف أمام محاكم الاستئناف',
+  cassation: 'الطعن بالنقض أمام المحكمة العليا',
+  arbitration: 'الاتفاق على التحكيم وتعيين المحكمين',
+  delegation: 'حق توكيل الغير',
+};
+
+export interface PowerOfAttorney {
+  id: string;
+  poaNumber: string;
+  poaType: PowerOfAttorneyType;
+  clientId: string;
+  clientName: string;
+  attorneyNames: string;
+  issuingAuthority: string;
+  issueDate: string;
+  expiryDate?: string;
+  status: 'active' | 'revoked';
+  authorities: PowerOfAttorneyAuthority[];
+  caseId?: string;
+  caseNumber?: string;
+  notes?: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- Shareable Encrypted Client Portal Links ---
+export interface ClientPortalLink {
+  id: string;
+  clientId: string;
+  clientName: string;
+  label: string;
+  pinCode: string;
+  includeFees: boolean;
+  includePoa: boolean;
+  expiresAt: string;
+  isActive: boolean;
+  createdByUid: string;
+  createdByName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicClientPortalPayload {
+  firmName: string;
+  firmCity: string;
+  firmPhone?: string;
+  clientName: string;
+  clientNumber: string;
+  generatedAtIso: string;
+  expiresAt: string;
+  cases: Array<{
+    caseNumber: string;
+    title: string;
+    caseType: string;
+    court: string;
+    circuit?: string;
+    statusLabel: string;
+    leadLawyerName: string;
+    nextHearingDate?: string;
+    requiredLawyerAction?: string;
+  }>;
+  hearings: Array<{
+    caseNumber?: string;
+    hearingDate: string;
+    court?: string;
+    notes?: string;
+    status: string;
+  }>;
+  poas?: Array<{
+    poaNumber: string;
+    poaTypeLabel: string;
+    issuingAuthority: string;
+    expiryDate?: string;
+    validityLabel: string;
+  }>;
+  feeSummary?: {
+    byCurrency: Array<{
+      currency: FeeCurrency;
+      totalAgreed: number;
+      totalPaid: number;
+      remaining: number;
+    }>;
+  };
+}
+
+export interface PublicClientPortalRecord {
+  id: string;
+  firmId: string;
+  firmName: string;
+  expiresAt: string;
+  isActive: boolean;
+  encryptedPayload: string;
+  saltHex: string;
+  ivHex: string;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

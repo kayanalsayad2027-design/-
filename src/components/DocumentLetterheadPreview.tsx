@@ -2,6 +2,29 @@ import React from 'react';
 import { CheckCircle2, Clock } from 'lucide-react';
 import type { FirmLetterheadConfig } from '../lib/letterhead.ts';
 
+export type A4ZoomPreset = '75' | '90' | '100' | '115';
+
+export const A4_SHEET_WIDTH_CLASSES: Record<A4ZoomPreset, string> = {
+  '75': 'max-w-[596px]',
+  '90': 'max-w-[715px]',
+  '100': 'max-w-[794px]',
+  '115': 'max-w-[913px]',
+};
+
+export const A4_SHEET_MIN_HEIGHT_CLASSES: Record<A4ZoomPreset, string> = {
+  '75': 'min-h-[842px]',
+  '90': 'min-h-[1011px]',
+  '100': 'min-h-[1123px]',
+  '115': 'min-h-[1291px]',
+};
+
+export const A4_SHEET_HEIGHT_CLASSES: Record<A4ZoomPreset, string> = {
+  '75': 'h-[842px]',
+  '90': 'h-[1011px]',
+  '100': 'h-[1123px]',
+  '115': 'h-[1291px]',
+};
+
 interface DocumentLetterheadPreviewProps {
   letterhead: FirmLetterheadConfig;
   docType: string;
@@ -14,6 +37,9 @@ interface DocumentLetterheadPreviewProps {
   };
   showLetterhead?: boolean;
   compact?: boolean;
+  a4Sheet?: boolean;
+  zoomPreset?: A4ZoomPreset;
+  estimatedPages?: number;
   className?: string;
 }
 
@@ -26,19 +52,35 @@ export const DocumentLetterheadPreview: React.FC<DocumentLetterheadPreviewProps>
   statusBadge,
   showLetterhead = true,
   compact = false,
+  a4Sheet = false,
+  zoomPreset = '100',
+  estimatedPages,
   className = '',
 }) => {
   const formattedDate = new Date().toLocaleDateString('ar-YE');
 
+  const sheetContainerClasses = a4Sheet
+    ? `mx-auto w-full ${A4_SHEET_WIDTH_CLASSES[zoomPreset]} ${A4_SHEET_MIN_HEIGHT_CLASSES[zoomPreset]} bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-sm shadow-2xl p-8 sm:p-14 space-y-6`
+    : `bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm ${
+        compact ? 'p-4 sm:p-5 space-y-4' : 'p-6 sm:p-8 space-y-6'
+      }`;
+
   return (
     <div
       dir="rtl"
-      className={`bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm text-slate-900 dark:text-slate-100 flex flex-col justify-between ${
-        compact ? 'p-4 sm:p-5 space-y-4' : 'p-6 sm:p-8 space-y-6'
-      } ${className}`}
+      className={`text-slate-900 dark:text-slate-100 flex flex-col justify-between ${sheetContainerClasses} ${className}`}
     >
       {/* Official Letterhead Header */}
       <div className="space-y-4">
+        {a4Sheet && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-dashed border-slate-200 dark:border-slate-800 text-[10px] text-slate-400 dark:text-slate-500 font-mono-num">
+            <span>معاينة ورقة رسمية A4 (210 × 297 مم)</span>
+            {typeof estimatedPages === 'number' && (
+              <span>التقدير التقريبي: {estimatedPages} صفحة</span>
+            )}
+          </div>
+        )}
+
         {showLetterhead && (
           <header className="pb-4 border-b-2 border-amber-700 dark:border-amber-600">
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3">

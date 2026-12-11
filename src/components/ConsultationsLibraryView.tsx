@@ -15,7 +15,12 @@ import {
   User,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
-import { escapeHtml, resolveFirmLetterhead } from '../lib/letterhead.ts';
+import {
+  buildDocumentA4BodyHtml,
+  printOfficialHtmlDocument,
+  resolveFirmLetterhead,
+} from '../lib/letterhead.ts';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   deleteConsultation,
   listConsultations,
@@ -136,7 +141,7 @@ export const ConsultationsLibraryView: React.FC<ConsultationsLibraryViewProps> =
   const [ragDraftLoading, setRagDraftLoading] = useState(false);
   const [ragWarnings, setRagWarnings] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
-  const [exportingDocx, setExportingDocx] = useState(false);
+  const [wordPreviewItem, setWordPreviewItem] = useState<LegalConsultation | null>(null);
 
   const loadFirmConsultations = useCallback(async () => {
     setLoading(true);
@@ -346,134 +351,34 @@ export const ConsultationsLibraryView: React.FC<ConsultationsLibraryViewProps> =
     }
   };
 
-  const handleExportWord = async (item: LegalConsultation) => {
-    setExportingDocx(true);
+  const handleExportWord = (item: LegalConsultation) => {
     setError('');
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      const lh = resolveFirmLetterhead(firm);
-      const summaryRows = [
-        { label: 'التصنيف القانوني', value: CONSULTATION_CATEGORY_LABELS_AR[item.category] },
-        { label: 'الحالة', value: CONSULTATION_STATUS_LABELS_AR[item.status] },
-        { label: 'تاريخ الإعداد', value: item.createdDate },
-        { label: 'المعد والمراجع', value: item.authorName },
-        ...(item.clientName ? [{ label: 'الموكل', value: item.clientName }] : []),
-        ...(item.caseNumber ? [{ label: 'رقم القضية المرتبطة', value: item.caseNumber }] : []),
-      ];
-
-      const bodyContent = [
-        `أولاً: موضوع الاستشارة والاستفسار القانوني\n${item.question}`,
-        `ثانياً: الرأي الشرعي والقانوني المعتمد\n${item.expertAnswer}`,
-        `ثالثاً: الأسانيد التشريعية والنظامية\n${item.yemeniLawBasis}`,
-      ].join('\n\n────────────────────────\n\n');
-
-      const resp = await fetch('/api/export/docx', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          title: item.title,
-          docType: 'مذكرة استشارة قانونية',
-          firmName: lh.firmName,
-          firmSubtitle: lh.subtitle,
-          footerNote: lh.footerNote,
-          stampText: lh.stampText,
-          logoBase64: lh.logoBase64 || undefined,
-          status: item.status === 'verified' ? 'approved' : 'draft',
-          statusLabel: `استشارة قانونية · ${CONSULTATION_STATUS_LABELS_AR[item.status]}`,
-          hideDraftBanner: item.status !== 'draft',
-          summaryRows,
-          content: bodyContent,
-          citations: item.yemeniLawBasis ? [item.yemeniLawBasis] : [],
-        }),
-      });
-      if (!resp.ok) {
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'تعذر تصدير الاستشارة كملف Word.');
-      }
-
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `consultation-${item.createdDate}.docx`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setMsg('تم تصدير الاستشارة القانونية كملف Word (.docx) بالترويسة الرسمية.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تصدير ملف Word.');
-    } finally {
-      setExportingDocx(false);
-    }
+    setWordPreviewItem(item);
   };
 
   const handlePrintPdf = (item: LegalConsultation) => {
     const lh = resolveFirmLetterhead(firm);
-    const html = `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(item.title)}</title>
-  <style>
-    body { font-family: "IBM Plex Sans Arabic", "Arial", sans-serif; direction: rtl; color: #0f172a; margin: 28px; line-height: 1.8; font-size: 13px; }
-    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 18px; }
-    .header img { max-height: 54px; max-width: 110px; object-fit: contain; }
-    .title { font-size: 18px; font-weight: 700; margin: 12px 0; }
-    .meta { color: #475569; font-size: 12px; margin-bottom: 14px; }
-    .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; margin-bottom: 14px; background: #f8fafc; }
-    .box h3 { margin: 0 0 6px; font-size: 13px; color: #92400e; }
-    .footer { border-top: 1px solid #cbd5e1; margin-top: 28px; padding-top: 12px; display: flex; justify-content: space-between; font-size: 11px; color: #475569; }
-    @media print { body { margin: 14mm; } }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <div style="font-size:16px;font-weight:700;">${escapeHtml(lh.firmName)}</div>
-      <div style="font-size:11px;color:#475569;">${escapeHtml(lh.subtitle)}</div>
-    </div>
-    ${lh.logoBase64 ? `<img src="${lh.logoBase64}" alt="شعار المكتب" />` : ''}
-  </div>
-  <div class="title">${escapeHtml(item.title)}</div>
-  <div class="meta">
-    التصنيف: ${escapeHtml(CONSULTATION_CATEGORY_LABELS_AR[item.category])} ·
-    التاريخ: ${escapeHtml(item.createdDate)} ·
-    الإعداد: ${escapeHtml(item.authorName)}
-    ${item.clientName ? ` · الموكل: ${escapeHtml(item.clientName)}` : ''}
-  </div>
-  <div class="box">
-    <h3>الاستفسار القانوني</h3>
-    <div>${escapeHtml(item.question).replace(/\n/g, '<br/>')}</div>
-  </div>
-  <div class="box" style="background:#fffbeb;border-color:#fde68a;">
-    <h3>الرأي القانوني والإجابة المعتمدة</h3>
-    <div>${escapeHtml(item.expertAnswer).replace(/\n/g, '<br/>')}</div>
-  </div>
-  <div class="box">
-    <h3>السند التشريعي والقانوني</h3>
-    <div>${escapeHtml(item.yemeniLawBasis)}</div>
-  </div>
-  <div class="footer">
-    <span>${escapeHtml(lh.footerNote)}</span>
-    <span>${escapeHtml(lh.stampText)}</span>
-  </div>
-</body>
-</html>`;
-
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.srcdoc = html;
-    document.body.appendChild(iframe);
-    iframe.onload = () => {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      window.setTimeout(() => iframe.remove(), 2000);
-    };
+    const bodyHtml = buildDocumentA4BodyHtml({
+      letterhead: lh,
+      docType: 'مذكرة استشارة قانونية',
+      title: item.title,
+      status: item.status === 'verified' ? 'approved' : 'draft',
+      statusLabel: `استشارة قانونية · ${CONSULTATION_STATUS_LABELS_AR[item.status]}`,
+      hideDraftBanner: item.status !== 'draft',
+      summaryRows: [
+        { label: 'التصنيف القانوني', value: CONSULTATION_CATEGORY_LABELS_AR[item.category] },
+        { label: 'تاريخ الإعداد', value: item.createdDate },
+        { label: 'المستشار المعد', value: item.authorName },
+        ...(item.clientName ? [{ label: 'الموكل', value: item.clientName }] : []),
+        ...(item.caseNumber ? [{ label: 'رقم القضية المرتبطة', value: item.caseNumber }] : []),
+      ],
+      content: [
+        `أولاً: موضوع الاستشارة والاستفسار القانوني\n${item.question}`,
+        `ثانياً: الرأي الشرعي والقانوني المعتمد\n${item.expertAnswer}`,
+      ].join('\n\n────────────────────────\n\n'),
+      citations: item.yemeniLawBasis ? [item.yemeniLawBasis] : [],
+    });
+    printOfficialHtmlDocument(bodyHtml, `${item.title} - ${lh.firmName}`);
   };
 
   return (
@@ -641,12 +546,12 @@ export const ConsultationsLibraryView: React.FC<ConsultationsLibraryViewProps> =
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={exportingDocx}
                     onClick={() => handleExportWord(selectedConsultation)}
                     className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+                    title="معاينة وتحرير الاستشارة قبل تصدير ملف Word (.docx)"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>{exportingDocx ? 'جارٍ التصدير...' : 'Word'}</span>
+                    <span>معاينة وتصدير Word</span>
                   </button>
                   <button
                     type="button"
@@ -959,6 +864,36 @@ export const ConsultationsLibraryView: React.FC<ConsultationsLibraryViewProps> =
             </form>
           </div>
         </div>
+      )}
+      {wordPreviewItem && (
+        <WordDocumentPreviewEditorModal
+          key={wordPreviewItem.id}
+          isOpen={Boolean(wordPreviewItem)}
+          onClose={() => setWordPreviewItem(null)}
+          initialTitle={wordPreviewItem.title}
+          initialDocType="مذكرة استشارة قانونية"
+          initialContent={[
+            `أولاً: موضوع الاستشارة والاستفسار القانوني\n${wordPreviewItem.question}`,
+            `ثانياً: الرأي الشرعي والقانوني المعتمد\n${wordPreviewItem.expertAnswer}`,
+            `ثالثاً: الأسانيد التشريعية والنظامية\n${wordPreviewItem.yemeniLawBasis}`,
+          ].join('\n\n────────────────────────\n\n')}
+          initialCitations={wordPreviewItem.yemeniLawBasis ? [wordPreviewItem.yemeniLawBasis] : []}
+          initialStatus={wordPreviewItem.status === 'verified' ? 'approved' : 'draft'}
+          statusLabel={`استشارة قانونية · ${CONSULTATION_STATUS_LABELS_AR[wordPreviewItem.status]}`}
+          initialHideDraftBanner={wordPreviewItem.status !== 'draft'}
+          summaryRows={[
+            { label: 'التصنيف القانوني', value: CONSULTATION_CATEGORY_LABELS_AR[wordPreviewItem.category] },
+            { label: 'الحالة', value: CONSULTATION_STATUS_LABELS_AR[wordPreviewItem.status] },
+            { label: 'تاريخ الإعداد', value: wordPreviewItem.createdDate },
+            { label: 'المعد والمراجع', value: wordPreviewItem.authorName },
+            ...(wordPreviewItem.clientName ? [{ label: 'الموكل', value: wordPreviewItem.clientName }] : []),
+            ...(wordPreviewItem.caseNumber
+              ? [{ label: 'رقم القضية المرتبطة', value: wordPreviewItem.caseNumber }]
+              : []),
+          ]}
+          letterhead={resolveFirmLetterhead(firm)}
+          fileNamePrefix={`استشارة-${wordPreviewItem.createdDate}`}
+        />
       )}
     </div>
   );

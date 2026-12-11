@@ -12,10 +12,12 @@ import {
   GraduationCap,
   ScrollText,
   CalendarDays,
+  BarChart3,
 } from 'lucide-react';
 import { FirmSchedulePlannerPanel } from './FirmSchedulePlannerPanel.tsx';
 import { FirmWorkRulesPanel } from './FirmWorkRulesPanel.tsx';
 import { TraineeWorkspacePanel } from './TraineeWorkspacePanel.tsx';
+import { FirmReportsView } from './FirmReportsView.tsx';
 import {
   compressLogoImageFile,
   resolveFirmLetterhead,
@@ -32,12 +34,16 @@ import {
   updateFirmProfileAndLetterhead,
   updateMemberRoleOrStatus,
   updateUserProfile,
+  type FirmCaseScheduleBundle,
 } from '../services/firmService.ts';
 import {
   ROLE_LABELS_AR,
   ROLE_PERMISSIONS,
   type AuditLog,
+  type ClientRecord,
   type DeviceSession,
+  type FeeAgreement,
+  type FeePayment,
   type Firm,
   type FirmInvite,
   type FirmMember,
@@ -45,6 +51,7 @@ import {
   type LegalAppointment,
   type LegalCase,
   type LegalDraft,
+  type PowerOfAttorney,
   type UserProfile,
 } from '../types/legal.ts';
 
@@ -56,6 +63,11 @@ interface FirmAdminPanelProps {
   cases?: LegalCase[];
   drafts?: LegalDraft[];
   appointments?: LegalAppointment[];
+  clients?: ClientRecord[];
+  caseSchedules?: FirmCaseScheduleBundle;
+  powersOfAttorney?: PowerOfAttorney[];
+  feeAgreements?: FeeAgreement[];
+  feePayments?: FeePayment[];
   onProfileUpdated: (p: UserProfile) => void;
   onFirmUpdated?: () => Promise<void>;
   onOpenDraftInEditor?: (draftId: string) => void;
@@ -69,12 +81,19 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
   cases = [],
   drafts = [],
   appointments = [],
+  clients = [],
+  caseSchedules = { hearings: [], tasks: [], timelineEvents: [] },
+  powersOfAttorney = [],
+  feeAgreements = [],
+  feePayments = [],
   onProfileUpdated,
   onFirmUpdated,
   onOpenDraftInEditor,
 }) => {
   const perms = ROLE_PERMISSIONS[currentMember.role];
-  const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'schedules' | 'trainees' | 'rules'>(
+  const [activeAdminTab, setActiveAdminTab] = useState<
+    'general' | 'schedules' | 'trainees' | 'rules' | 'reports'
+  >(
     currentMember.role === 'trainee' || currentMember.role === 'paralegal'
       ? 'trainees'
       : 'general'
@@ -268,7 +287,7 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
         logoBase64: lhLogoBase64,
       });
       setStatusMsg(
-        'تم حفظ بيانات المكتب والترويسة والشعار سحابياً وتطبيقها على المحرر والفواتير وملفات القضايا.'
+        'تم حفظ بيانات المكتب والترويسة والشعار سحابياً وتطبيقها على المحرر والعقود وملفات القضايا.'
       );
       if (onFirmUpdated) {
         await onFirmUpdated();
@@ -350,6 +369,19 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
           <ScrollText className="w-4 h-4" />
           <span>قواعد العمل والتعليمات</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveAdminTab('reports')}
+          className={`px-4 py-2 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeAdminTab === 'reports'
+              ? 'bg-purple-800 dark:bg-purple-700 text-white shadow-sm'
+              : 'bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800/60 text-purple-950 dark:text-purple-200 hover:bg-purple-100/80 dark:hover:bg-purple-950/60'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          <span>التقارير التنفيذية والأداء</span>
+        </button>
       </div>
 
       {activeAdminTab === 'schedules' ? (
@@ -372,6 +404,21 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
         />
       ) : activeAdminTab === 'rules' ? (
         <FirmWorkRulesPanel firm={firm} currentMember={currentMember} />
+      ) : activeAdminTab === 'reports' ? (
+        <FirmReportsView
+          firm={firm}
+          currentMember={currentMember}
+          members={members}
+          clients={clients}
+          cases={cases}
+          drafts={drafts}
+          auditLogs={auditLogs}
+          appointments={appointments}
+          caseSchedules={caseSchedules}
+          powersOfAttorney={powersOfAttorney}
+          feeAgreements={feeAgreements}
+          feePayments={feePayments}
+        />
       ) : (
         <>
       {statusMsg && (
@@ -399,7 +446,7 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
                   بيانات المكتب والهوية الرسمية السحابية (الترويسة والشعار)
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  تُزامَن تلقائياً على مستوى المكتب وتُعتمد في العرائض والفواتير وكشوف الحساب وملفات القضايا.
+                  تُزامَن تلقائياً على مستوى المكتب وتُعتمد في العرائض والعقود وملفات القضايا.
                 </p>
               </div>
             </div>
@@ -585,7 +632,6 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
               <option value="paralegal">المساعد القانوني</option>
               <option value="trainee">متدرب قانوني</option>
               <option value="admin_staff">الموظف الإداري</option>
-              <option value="billing">مسؤول الفوترة</option>
             </select>
             <button
               type="submit"
@@ -680,7 +726,6 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
                               <option value="paralegal">المساعد القانوني</option>
                               <option value="trainee">متدرب قانوني</option>
                               <option value="admin_staff">الموظف الإداري</option>
-                              <option value="billing">مسؤول الفوترة</option>
                             </select>
                             <button
                               type="button"

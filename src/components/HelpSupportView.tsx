@@ -232,16 +232,7 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
   const [linkedCaseId, setLinkedCaseId] = useState<string>('');
   const [savingDeadlineApt, setSavingDeadlineApt] = useState(false);
 
-  // Tool 2: Legal Fee & Tax Calculator
-  const [feeMode, setFeeMode] = useState<'percentage' | 'fixed'>('percentage');
-  const [claimAmount, setClaimAmount] = useState<number>(5000000);
-  const [feeRatePercent, setFeeRatePercent] = useState<number>(10);
-  const [fixedFeeAmount, setFixedFeeAmount] = useState<number>(500000);
-  const [taxRatePercent, setTaxRatePercent] = useState<number>(5);
-  const [advancePercent, setAdvancePercent] = useState<number>(50);
-  const [feeCurrency, setFeeCurrency] = useState<'YER' | 'SAR' | 'USD'>('YER');
-
-  // Tool 3: Legal Text Analyzer & Number Normalizer
+  // Tool 2: Legal Text Analyzer & Number Normalizer
   const [analyzerText, setAnalyzerText] = useState('');
 
   // Diagnostics state
@@ -344,19 +335,6 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
       remainingDays,
     };
   }, [presetId, customDays, judgmentDate, shiftFriday]);
-
-  // Fee Calculation
-  const feeCalculation = useMemo(() => {
-    const baseFee =
-      feeMode === 'percentage'
-        ? Math.round((Math.max(0, claimAmount) * Math.max(0, feeRatePercent)) / 100)
-        : Math.round(Math.max(0, fixedFeeAmount));
-    const taxAmount = Math.round((baseFee * Math.max(0, taxRatePercent)) / 100);
-    const totalWithTax = baseFee + taxAmount;
-    const advanceAmount = Math.round((totalWithTax * Math.min(100, Math.max(0, advancePercent))) / 100);
-    const finalPaymentAmount = totalWithTax - advanceAmount;
-    return { baseFee, taxAmount, totalWithTax, advanceAmount, finalPaymentAmount };
-  }, [feeMode, claimAmount, feeRatePercent, fixedFeeAmount, taxRatePercent, advancePercent]);
 
   // Text Analyzer
   const textAnalysis = useMemo(() => {
@@ -668,7 +646,7 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
             مركز المساعدة والدعم والأدوات القانونية
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            <span>حاسبات المواعيد والأتعاب</span>
+            <span>حاسبة المواعيد الإجرائية</span>
             <span aria-hidden="true" className="mx-1.5">·</span>
             <span>مدقق النصوص القانونية</span>
             <span aria-hidden="true" className="mx-1.5">·</span>
@@ -721,331 +699,154 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
       {/* TAB 1: Legal Helper Tools & Calculators */}
       {activeTab === 'tools' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Tool 1: Appeal & Procedural Deadline Calculator */}
-            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-              <div className="pb-3 border-b border-slate-200 dark:border-slate-800">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  حاسبة المواعيد الإجرائية والطعون القانونية
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  حساب مواعيد الاستئناف والنقض والمعارضة وفق قانون المرافعات والإجراءات اليمني
-                </p>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    نوع الميعاد الإجرائي
-                  </label>
-                  <select
-                    value={presetId}
-                    onChange={(e) => setPresetId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    {APPEAL_PRESETS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      تاريخ النطق بالحكم أو الإعلان
-                    </label>
-                    <input
-                      type="date"
-                      value={judgmentDate}
-                      onChange={(e) => setJudgmentDate(e.target.value)}
-                      className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  {presetId === 'custom' ? (
-                    <div>
-                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        عدد الأيام
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={1000}
-                        value={customDays}
-                        onChange={(e) => setCustomDays(Number(e.target.value))}
-                        className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                  ) : (
-                    <div>
-                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        ربط بقضية (للحفظ في المفكرة)
-                      </label>
-                      <select
-                        value={linkedCaseId}
-                        onChange={(e) => setLinkedCaseId(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                      >
-                        <option value="">موعد عام بدون قضية</option>
-                        {cases.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.caseNumber} — {c.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                </div>
-
-                <label className="flex items-center gap-2 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={shiftFriday}
-                    onChange={(e) => setShiftFriday(e.target.checked)}
-                    className="rounded text-amber-700 focus:ring-amber-600"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    ترحيل نهاية الميعاد تلقائياً إلى أول يوم عمل إذا صادف يوم جمعة
-                  </span>
-                </label>
-
-                {deadlineResult && (
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400">آخر يوم نظامي للتقديم:</span>
-                      <span className="text-base font-bold font-mono-num text-amber-800 dark:text-amber-400">
-                        {deadlineResult.deadlineIso} ({deadlineResult.dayNameAr})
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
-                      <span>السند: {deadlineResult.preset.legalBasis}</span>
-                      <span
-                        className={`font-mono-num font-bold ${
-                          deadlineResult.remainingDays < 0
-                            ? 'text-red-600 dark:text-red-400'
-                            : deadlineResult.remainingDays <= 7
-                            ? 'text-amber-700 dark:text-amber-400'
-                            : 'text-emerald-700 dark:text-emerald-400'
-                        }`}
-                      >
-                        {deadlineResult.remainingDays < 0
-                          ? `انتهى منذ ${Math.abs(deadlineResult.remainingDays)} يوماً`
-                          : `متبقي ${deadlineResult.remainingDays} يوماً`}
-                      </span>
-                    </div>
-                    {deadlineResult.shiftedForFriday && (
-                      <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                        ملاحظة: صادف الميعاد يوم جمعة وتم ترحيله إلى يوم السبت التالي.
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                      <button
-                        type="button"
-                        onClick={handleSaveDeadlineToCalendar}
-                        disabled={savingDeadlineApt}
-                        className="px-3 py-1.5 text-xs font-medium bg-slate-900 dark:bg-amber-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-amber-600 flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                      >
-                        <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-                        <span>{savingDeadlineApt ? 'جارٍ الحفظ...' : 'إضافة للتقويم والمفكرة'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void copyText(
-                            `${deadlineResult.preset.label}\nتاريخ البدء: ${judgmentDate}\nآخر ميعاد للتقديم: ${deadlineResult.deadlineIso} (${deadlineResult.dayNameAr})\nالسند: ${deadlineResult.preset.legalBasis}`,
-                            'تم نسخ تفاصيل الميعاد الإجرائي.'
-                          )
-                        }
-                        className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
-                      >
-                        <Copy className="w-3.5 h-3.5 shrink-0" />
-                        <span>نسخ النتيجة</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+          {/* Tool 1: Appeal & Procedural Deadline Calculator */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+            <div className="pb-3 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                حاسبة المواعيد الإجرائية والطعون القانونية
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                حساب مواعيد الاستئناف والنقض والمعارضة وفق قانون المرافعات والإجراءات اليمني
+              </p>
             </div>
 
-            {/* Tool 2: Legal Fee & Tax Calculator */}
-            <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-              <div className="pb-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    حاسبة أتعاب المحاماة والدفعات
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    تقدير الأتعاب النسبية أو المقطوعة، الاستقطاعات، والدفعة المقدمة
-                  </p>
-                </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  نوع الميعاد الإجرائي
+                </label>
                 <select
-                  value={feeCurrency}
-                  onChange={(e) => setFeeCurrency(e.target.value as 'YER' | 'SAR' | 'USD')}
-                  className="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-xs font-mono-num text-slate-900 dark:text-slate-100"
+                  value={presetId}
+                  onChange={(e) => setPresetId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 >
-                  <option value="YER">ريال يمني (YER)</option>
-                  <option value="SAR">ريال سعودي (SAR)</option>
-                  <option value="USD">دولار أمريكي (USD)</option>
+                  {APPEAL_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              <div className="space-y-3 text-xs">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg w-fit">
-                  <button
-                    type="button"
-                    onClick={() => setFeeMode('percentage')}
-                    className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
-                      feeMode === 'percentage'
-                        ? 'bg-white dark:bg-amber-700 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    نسبة من قيمة المطالبة
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFeeMode('fixed')}
-                    className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap ${
-                      feeMode === 'fixed'
-                        ? 'bg-white dark:bg-amber-700 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400'
-                    }`}
-                  >
-                    أتعاب مقطوعة
-                  </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    تاريخ النطق بالحكم أو الإعلان
+                  </label>
+                  <input
+                    type="date"
+                    value={judgmentDate}
+                    onChange={(e) => setJudgmentDate(e.target.value)}
+                    className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
                 </div>
+                {presetId === 'custom' ? (
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      عدد الأيام
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={customDays}
+                      onChange={(e) => setCustomDays(Number(e.target.value))}
+                      className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      ربط بقضية (للحفظ في المفكرة)
+                    </label>
+                    <select
+                      value={linkedCaseId}
+                      onChange={(e) => setLinkedCaseId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">موعد عام بدون قضية</option>
+                      {cases.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.caseNumber} — {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {feeMode === 'percentage' ? (
-                    <>
-                      <div>
-                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                          قيمة المطالبة / النزاع
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={claimAmount}
-                          onChange={(e) => setClaimAmount(Number(e.target.value))}
-                          className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                          نسبة الأتعاب (%)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step={0.5}
-                          value={feeRatePercent}
-                          onChange={(e) => setFeeRatePercent(Number(e.target.value))}
-                          className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="sm:col-span-2">
-                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        مبلغ الأتعاب المقطوع
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={fixedFeeAmount}
-                        onChange={(e) => setFixedFeeAmount(Number(e.target.value))}
-                        className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
+              <label className="flex items-center gap-2 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={shiftFriday}
+                  onChange={(e) => setShiftFriday(e.target.checked)}
+                  className="rounded text-amber-700 focus:ring-amber-600"
+                />
+                <span className="text-slate-700 dark:text-slate-300">
+                  ترحيل نهاية الميعاد تلقائياً إلى أول يوم عمل إذا صادف يوم جمعة
+                </span>
+              </label>
+
+              {deadlineResult && (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">آخر يوم نظامي للتقديم:</span>
+                    <span className="text-base font-bold font-mono-num text-amber-800 dark:text-amber-400">
+                      {deadlineResult.deadlineIso} ({deadlineResult.dayNameAr})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                    <span>السند: {deadlineResult.preset.legalBasis}</span>
+                    <span
+                      className={`font-mono-num font-bold ${
+                        deadlineResult.remainingDays < 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : deadlineResult.remainingDays <= 7
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {deadlineResult.remainingDays < 0
+                        ? `انتهى منذ ${Math.abs(deadlineResult.remainingDays)} يوماً`
+                        : `متبقي ${deadlineResult.remainingDays} يوماً`}
+                    </span>
+                  </div>
+                  {deadlineResult.shiftedForFriday && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      ملاحظة: صادف الميعاد يوم جمعة وتم ترحيله إلى يوم السبت التالي.
+                    </p>
                   )}
 
-                  <div>
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      ضريبة / رسوم إدارية (%)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={50}
-                      step={0.5}
-                      value={taxRatePercent}
-                      onChange={(e) => setTaxRatePercent(Number(e.target.value))}
-                      className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      نسبة الدفعة المقدمة (%)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={advancePercent}
-                      onChange={(e) => setAdvancePercent(Number(e.target.value))}
-                      className="w-full px-3 py-2 font-mono-num border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={handleSaveDeadlineToCalendar}
+                      disabled={savingDeadlineApt}
+                      className="px-3 py-1.5 text-xs font-medium bg-slate-900 dark:bg-amber-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-amber-600 flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>{savingDeadlineApt ? 'جارٍ الحفظ...' : 'إضافة للتقويم والمفكرة'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          `${deadlineResult.preset.label}\nتاريخ البدء: ${judgmentDate}\nآخر ميعاد للتقديم: ${deadlineResult.deadlineIso} (${deadlineResult.dayNameAr})\nالسند: ${deadlineResult.preset.legalBasis}`,
+                          'تم نسخ تفاصيل الميعاد الإجرائي.'
+                        )
+                      }
+                      className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Copy className="w-3.5 h-3.5 shrink-0" />
+                      <span>نسخ النتيجة</span>
+                    </button>
                   </div>
                 </div>
-
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600 dark:text-slate-400">الأتعاب الأساسية:</span>
-                    <span className="font-mono-num font-semibold text-slate-900 dark:text-slate-100">
-                      {feeCalculation.baseFee.toLocaleString('en-US')} {feeCurrency}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-600 dark:text-slate-400">الضريبة / الرسوم ({taxRatePercent}%):</span>
-                    <span className="font-mono-num text-slate-700 dark:text-slate-300">
-                      {feeCalculation.taxAmount.toLocaleString('en-US')} {feeCurrency}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800 font-bold">
-                    <span className="text-slate-900 dark:text-slate-100">الإجمالي المستحق:</span>
-                    <span className="font-mono-num text-amber-800 dark:text-amber-400 text-sm">
-                      {feeCalculation.totalWithTax.toLocaleString('en-US')} {feeCurrency}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1">
-                    <span>
-                      مقدم العقد ({advancePercent}%):{' '}
-                      <strong className="font-mono-num text-slate-900 dark:text-slate-100">
-                        {feeCalculation.advanceAmount.toLocaleString('en-US')}
-                      </strong>
-                    </span>
-                    <span>
-                      المتبقي عند الإنجاز:{' '}
-                      <strong className="font-mono-num text-slate-900 dark:text-slate-100">
-                        {feeCalculation.finalPaymentAmount.toLocaleString('en-US')}
-                      </strong>
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void copyText(
-                        `تقدير أتعاب المحاماة (${firm.name}):\nالأتعاب الأساسية: ${feeCalculation.baseFee.toLocaleString('en-US')} ${feeCurrency}\nالضريبة والرسوم: ${feeCalculation.taxAmount.toLocaleString('en-US')} ${feeCurrency}\nالإجمالي: ${feeCalculation.totalWithTax.toLocaleString('en-US')} ${feeCurrency}\nالدفعة المقدمة: ${feeCalculation.advanceAmount.toLocaleString('en-US')} ${feeCurrency}\nالمتبقي: ${feeCalculation.finalPaymentAmount.toLocaleString('en-US')} ${feeCurrency}`,
-                        'تم نسخ بيان تقدير الأتعاب.'
-                      )
-                    }
-                    className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Copy className="w-3.5 h-3.5 shrink-0" />
-                    <span>نسخ عرض الأتعاب</span>
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
           </div>
 
-          {/* Tool 3: Legal Text Analyzer & Formatter */}
+          {/* Tool 2: Legal Text Analyzer & Formatter */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
               <div>
@@ -1528,7 +1329,7 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
                     <option value="مولد العقود الذكي">مولد العقود الذكي</option>
                     <option value="المكتبة والاستشارات">المكتبة والاستشارات</option>
                     <option value="التقويم والمفكرة">التقويم والمفكرة</option>
-                    <option value="الفوترة والإعدادات">الفوترة والإعدادات</option>
+                    <option value="الإعدادات والأمان">الإعدادات والأمان</option>
                   </select>
                 </div>
 

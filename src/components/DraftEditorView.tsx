@@ -28,16 +28,34 @@ import {
   Pencil,
   GraduationCap,
   Award,
+  FileCode,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
 import {
   buildLegalDraftPrintHtml,
   compressLogoImageFile,
+  estimateA4PageCount,
   printOfficialHtmlDocument,
   resolveFirmLetterhead,
   saveLocalLetterheadFallback,
+  wrapOfficialA4HtmlDocument,
 } from '../lib/letterhead.ts';
-import { DocumentLetterheadPreview } from './DocumentLetterheadPreview.tsx';
+import {
+  FONT_SIZE_CLASSES,
+  LINE_SPACING_CLASSES,
+  READING_CONTRAST_THEMES,
+  ReadingControlsToolbar,
+  type ReadingContrastTheme,
+  type ReadingFontSize,
+  type ReadingLineSpacing,
+} from '../lib/readingThemes.tsx';
+import {
+  A4_SHEET_HEIGHT_CLASSES,
+  A4_SHEET_WIDTH_CLASSES,
+  DocumentLetterheadPreview,
+  type A4ZoomPreset,
+} from './DocumentLetterheadPreview.tsx';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   loadEncryptedOfflineMutations,
   saveEncryptedOfflineMutations,
@@ -218,6 +236,13 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
   const [citations, setCitations] = useState<string[]>([]);
   const [status, setStatus] = useState<'draft' | 'approved'>('draft');
   const [version, setVersion] = useState(1);
+  const [editorFontSize, setEditorFontSize] = useState<ReadingFontSize>('base');
+  const [editorLineSpacing, setEditorLineSpacing] = useState<ReadingLineSpacing>('relaxed');
+  const [editorContrastTheme, setEditorContrastTheme] = useState<ReadingContrastTheme>('standard');
+
+  const editorFontSizeClass = FONT_SIZE_CLASSES[editorFontSize];
+  const editorLineSpacingClass = LINE_SPACING_CLASSES[editorLineSpacing];
+  const editorContrastConfig = READING_CONTRAST_THEMES[editorContrastTheme];
 
   const [versions, setVersions] = useState<DraftVersion[]>([]);
   const [compareVerA, setCompareVerA] = useState<number | null>(null);
@@ -317,6 +342,40 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
     useState<CustomClauseCategory>('formal_defense');
   const [clauseContentInput, setClauseContentInput] = useState('');
   const [savingClauseBusy, setSavingClauseBusy] = useState(false);
+  const [wordPreviewModalOpen, setWordPreviewModalOpen] = useState(false);
+  const [wordPreviewInitialTab, setWordPreviewInitialTab] = useState<'preview' | 'pdf' | 'edit'>('preview');
+  const [inlineA4Format, setInlineA4Format] = useState<'word' | 'pdf'>('word');
+  const [inlineA4Zoom, setInlineA4Zoom] = useState<A4ZoomPreset>('100');
+  const [modalA4Format, setModalA4Format] = useState<'word' | 'pdf'>('word');
+  const [modalA4Zoom, setModalA4Zoom] = useState<A4ZoomPreset>('100');
+
+  const draftEstimatedPages = useMemo(
+    () =>
+      estimateA4PageCount({
+        content,
+        citationsCount: citations.length,
+      }),
+    [content, citations.length]
+  );
+
+  const draftPdfSrcDoc = useMemo(() => {
+    const html = buildLegalDraftPrintHtml({
+      letterhead: {
+        firmName: lhFirmName,
+        subtitle: lhSubtitle,
+        footerNote: lhFooterNote,
+        stampText: lhStampText,
+        logoBase64: lhLogoBase64,
+      },
+      docType,
+      title,
+      status,
+      version,
+      content,
+      citations,
+    });
+    return wrapOfficialA4HtmlDocument(html, `${docType} — ${title}`);
+  }, [lhFirmName, lhSubtitle, lhFooterNote, lhStampText, lhLogoBase64, docType, title, status, version, content, citations]);
 
   useEffect(() => {
     setLhFirmName(resolvedCloudLh.firmName);
@@ -369,7 +428,7 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
         currentMember.email
       );
       setLhAiFeedback(
-        'تمت مزامنة الترويسة والشعار سحابياً على مستوى المكتب وتطبيقها في الفواتير وملفات القضايا.'
+        'تمت مزامنة الترويسة والشعار سحابياً على مستوى المكتب وتطبيقها في المحرر وملفات القضايا.'
       );
       await onRefresh();
     } catch (err) {
@@ -1207,56 +1266,8 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
     }
   };
 
-  const handleExportDocx = async () => {
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/export/docx', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          title,
-          docType,
-          firmName: lhFirmName,
-          firmSubtitle: lhSubtitle,
-          footerNote: lhFooterNote,
-          stampText: lhStampText,
-          logoBase64: lhLogoBase64 || undefined,
-          status,
-          version,
-          content,
-          citations,
-          summaryRows: evaluatorReport
-            ? [
-                {
-                  label: 'فحص مقيم العرائض',
-                  value: evaluatorCompliance
-                    ? `${evaluatorCompliance.score}% (${evaluatorCompliance.label})`
-                    : 'تم الفحص والتقييم',
-                },
-                {
-                  label: 'الخلاصة التقييمية',
-                  value: evaluatorReport.summary.slice(0, 150),
-                },
-              ]
-            : undefined,
-        }),
-      });
-      if (!resp.ok) {
-        throw new Error('تعذر تصدير ملف Word.');
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${title.replace(/\s+/g, '_')}.docx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشل تصدير DOCX.');
-    }
+  const handleExportDocx = () => {
+    setWordPreviewModalOpen(true);
   };
 
   const verAObj = useMemo(
@@ -1557,11 +1568,25 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => {
+                  setWordPreviewInitialTab('preview');
+                  setWordPreviewModalOpen(true);
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-blue-50 dark:bg-blue-950/40 border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-200 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 flex items-center gap-1.5"
+              >
+                <FileCode className="w-3.5 h-3.5" />
+                <span>معاينة A4 (Word / PDF)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWordPreviewInitialTab('pdf');
+                  setWordPreviewModalOpen(true);
+                }}
                 className="px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>تصدير PDF</span>
+                <span>معاينة PDF (A4)</span>
               </button>
               <button
                 type="button"
@@ -1569,7 +1594,7 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
                 className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1.5"
               >
                 <Eye className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                <span>معاينة العريضة بالترويسة</span>
+                <span>معاينة العريضة A4</span>
               </button>
               <button
                 type="button"
@@ -1961,37 +1986,133 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>معاينة بالترويسة والتذييل</span>
+                <span>معاينة ورقة A4 (Word / PDF)</span>
               </button>
             </div>
           </div>
 
           {editorViewMode === 'preview' ? (
-            <div className="p-3 sm:p-5 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl shadow-inner no-print">
-              <DocumentLetterheadPreview
-                letterhead={{
-                  firmName: lhFirmName,
-                  subtitle: lhSubtitle,
-                  footerNote: lhFooterNote,
-                  stampText: lhStampText,
-                  logoBase64: lhLogoBase64,
-                }}
-                docType={docType}
-                title={title}
-                content={content}
-                citations={citations}
-                statusBadge={{
-                  text:
-                    status === 'approved'
-                      ? `مستند قانوني معتمد · الإصدار رقم ${version}`
-                      : `مسودة أولية غير معتمدة · الإصدار رقم ${version} (تخضع لاعتماد المحامي)`,
-                  tone: status === 'approved' ? 'approved' : 'draft',
-                }}
-                showLetterhead
-              />
+            <div className="p-3 sm:p-6 bg-slate-200/70 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-xl shadow-inner space-y-4 no-print">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => setInlineA4Format('word')}
+                      className={`px-3 py-1 rounded-md font-medium flex items-center gap-1.5 transition-colors ${
+                        inlineA4Format === 'word'
+                          ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      <FileCode className="w-3.5 h-3.5" />
+                      <span>معاينة Word (A4)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineA4Format('pdf')}
+                      className={`px-3 py-1 rounded-md font-medium flex items-center gap-1.5 transition-colors ${
+                        inlineA4Format === 'pdf'
+                          ? 'bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                      }`}
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>معاينة PDF (A4)</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] text-slate-500">المقياس:</span>
+                    {(['75', '90', '100', '115'] as A4ZoomPreset[]).map((z) => (
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => setInlineA4Zoom(z)}
+                        className={`px-2 py-0.5 rounded text-[11px] font-mono-num border ${
+                          inlineA4Zoom === z
+                            ? 'bg-amber-50 border-amber-400 text-amber-800 dark:bg-amber-950/50 dark:border-amber-700 dark:text-amber-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {z}%
+                      </button>
+                    ))}
+                  </div>
+
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                    210 × 297 مم · {draftEstimatedPages} صفحة
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportDocx}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تصدير Word (.docx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportOfficialPdf}
+                    className="px-3 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-lg font-medium flex items-center gap-1.5"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>حفظ / طباعة PDF (A4)</span>
+                  </button>
+                </div>
+              </div>
+
+              {inlineA4Format === 'word' ? (
+                <DocumentLetterheadPreview
+                  a4Sheet
+                  zoomPreset={inlineA4Zoom}
+                  estimatedPages={draftEstimatedPages}
+                  letterhead={{
+                    firmName: lhFirmName,
+                    subtitle: lhSubtitle,
+                    footerNote: lhFooterNote,
+                    stampText: lhStampText,
+                    logoBase64: lhLogoBase64,
+                  }}
+                  docType={docType}
+                  title={title}
+                  content={content}
+                  citations={citations}
+                  statusBadge={{
+                    text:
+                      status === 'approved'
+                        ? `مستند قانوني معتمد · الإصدار رقم ${version}`
+                        : `مسودة أولية غير معتمدة · الإصدار رقم ${version} (تخضع لاعتماد المحامي)`,
+                    tone: status === 'approved' ? 'approved' : 'draft',
+                  }}
+                  showLetterhead
+                />
+              ) : (
+                <div className={`${A4_SHEET_WIDTH_CLASSES[inlineA4Zoom]} mx-auto`}>
+                  <iframe
+                    sandbox=""
+                    srcDoc={draftPdfSrcDoc}
+                    title={`معاينة PDF - ${title}`}
+                    className={`w-full ${A4_SHEET_HEIGHT_CLASSES[inlineA4Zoom]} bg-white rounded-sm shadow-2xl border border-slate-300 dark:border-slate-700`}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <>
+              {/* Editor Visual Reading Controls Toolbar */}
+              <ReadingControlsToolbar
+                fontSize={editorFontSize}
+                setFontSize={setEditorFontSize}
+                lineSpacing={editorLineSpacing}
+                setLineSpacing={setEditorLineSpacing}
+                contrastTheme={editorContrastTheme}
+                setContrastTheme={setEditorContrastTheme}
+              />
+
               {/* Quick Legal Snippets & Firm Custom Clauses Toolbar */}
               <div className="space-y-2 p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs no-print">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2081,13 +2202,26 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
                 )}
               </div>
 
+              {editorContrastTheme !== 'standard' && (
+                <div className="flex items-center justify-between text-xs px-2 py-1 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200">
+                  <span>نمط التباين وراحة العين نشط: <strong>{editorContrastConfig.nameAr}</strong> ({editorContrastConfig.badgeLabel})</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditorContrastTheme('standard')}
+                    className="text-[11px] text-amber-800 dark:text-amber-300 hover:underline"
+                  >
+                    استعادة الوضع القياسي
+                  </button>
+                </div>
+              )}
+
               <textarea
                 ref={textareaRef}
                 rows={18}
                 readOnly={status === 'approved'}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                className="w-full p-4 text-sm leading-loose bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-amber-500 read-only:bg-slate-50 dark:read-only:bg-slate-900/60"
+                className={`w-full p-4 rounded-xl border focus:outline-none focus:ring-2 focus:ring-amber-500 read-only:bg-slate-50 dark:read-only:bg-slate-900/60 transition-colors ${editorFontSizeClass} ${editorLineSpacingClass} ${editorContrastConfig.containerClass}`}
               />
             </>
           )}
@@ -2149,18 +2283,65 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
         </div>
       </div>
 
-      {/* Full Draft Preview Modal with Official Letterhead Header & Footer */}
+      {/* Full Draft Preview Modal with A4 Word & PDF Sheets */}
       {showFullDraftPreview && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-2 sm:p-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-5xl w-full max-h-[94vh] flex flex-col shadow-2xl overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Eye className="w-4 h-4 text-amber-700 dark:text-amber-400" />
                 <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  معاينة العريضة الكاملة بالترويسة والتذييل
+                  معاينة العريضة الكاملة على ورقة A4
                 </h2>
+                <span className="px-2 py-0.5 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[11px] font-mono-num">
+                  210 × 297 مم · {draftEstimatedPages} صفحة
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex p-0.5 bg-slate-200/80 dark:bg-slate-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setModalA4Format('word')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 ${
+                      modalA4Format === 'word'
+                        ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <FileCode className="w-3.5 h-3.5" />
+                    <span>Word (A4)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalA4Format('pdf')}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 ${
+                      modalA4Format === 'pdf'
+                        ? 'bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>PDF (A4)</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {(['75', '90', '100', '115'] as A4ZoomPreset[]).map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => setModalA4Zoom(z)}
+                      className={`px-2 py-1 rounded text-[11px] font-mono-num border ${
+                        modalA4Zoom === z
+                          ? 'bg-amber-50 border-amber-400 text-amber-800 dark:bg-amber-950/50 dark:border-amber-700 dark:text-amber-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {z}%
+                    </button>
+                  ))}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -2170,7 +2351,7 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
                   className="px-3 py-1.5 text-xs font-medium bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 rounded-lg hover:bg-amber-100 flex items-center gap-1.5"
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
-                  <span>تعديل الترويسة والتذييل</span>
+                  <span>تعديل الترويسة</span>
                 </button>
                 <button
                   type="button"
@@ -2186,7 +2367,7 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
                   className="px-3 py-1.5 text-xs font-medium bg-amber-800 hover:bg-amber-900 text-white rounded-lg flex items-center gap-1.5"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>PDF رسمي بالترويسة</span>
+                  <span>حفظ / طباعة PDF</span>
                 </button>
                 <button
                   type="button"
@@ -2199,9 +2380,12 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-100 dark:bg-slate-950/90">
-              <div className="max-w-3xl mx-auto">
+            <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-200/70 dark:bg-slate-950/90">
+              {modalA4Format === 'word' ? (
                 <DocumentLetterheadPreview
+                  a4Sheet
+                  zoomPreset={modalA4Zoom}
+                  estimatedPages={draftEstimatedPages}
                   letterhead={{
                     firmName: lhFirmName,
                     subtitle: lhSubtitle,
@@ -2222,7 +2406,16 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
                   }}
                   showLetterhead
                 />
-              </div>
+              ) : (
+                <div className={`${A4_SHEET_WIDTH_CLASSES[modalA4Zoom]} mx-auto`}>
+                  <iframe
+                    sandbox=""
+                    srcDoc={draftPdfSrcDoc}
+                    title={`معاينة PDF - ${title}`}
+                    className={`w-full ${A4_SHEET_HEIGHT_CLASSES[modalA4Zoom]} bg-white rounded-sm shadow-2xl border border-slate-300 dark:border-slate-700`}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2838,6 +3031,51 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+      {wordPreviewModalOpen && (
+        <WordDocumentPreviewEditorModal
+          key={`${selectedDraftId || 'draft'}-${wordPreviewInitialTab}-${wordPreviewModalOpen}`}
+          isOpen={wordPreviewModalOpen}
+          onClose={() => setWordPreviewModalOpen(false)}
+          initialTitle={title}
+          initialDocType={docType}
+          initialContent={content}
+          initialCitations={citations}
+          initialStatus={status}
+          initialTab={wordPreviewInitialTab}
+          fileNamePrefix="عريضة"
+          summaryRows={
+            evaluatorReport
+              ? [
+                  {
+                    label: 'فحص مقيم العرائض',
+                    value: evaluatorCompliance
+                      ? `${evaluatorCompliance.score}% (${evaluatorCompliance.label})`
+                      : 'تم الفحص والتقييم',
+                  },
+                  {
+                    label: 'الخلاصة التقييمية',
+                    value: evaluatorReport.summary.slice(0, 150),
+                  },
+                ]
+              : undefined
+          }
+          letterhead={{
+            firmName: lhFirmName,
+            subtitle: lhSubtitle,
+            footerNote: lhFooterNote,
+            stampText: lhStampText,
+            logoBase64: lhLogoBase64,
+          }}
+          onApplyChanges={({ title: updatedTitle, content: updatedContent, docType: updatedDocType, citations: updatedCits }) => {
+            setTitle(updatedTitle);
+            setContent(updatedContent);
+            if (updatedDocType in DOC_TEMPLATES) {
+              setDocType(updatedDocType as LegalDocType);
+            }
+            setCitations(updatedCits);
+          }}
+        />
       )}
     </div>
   );

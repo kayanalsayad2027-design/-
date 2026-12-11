@@ -15,31 +15,41 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
 import {
+  detectAttachmentType,
+  joinBase64Chunks,
+  splitBase64IntoChunks,
+} from '../lib/caseAttachments.ts';
+import {
   APPOINTMENT_TYPE_LABELS_AR,
   CASE_STATUS_LABELS_AR,
   type AgentLog,
   type AgentTrainingEntry,
   type AuditLog,
   type CaseDocument,
+  type CaseDocumentAttachmentType,
+  type CaseDocumentChunk,
   type CaseHearing,
   type CaseStatus,
   type CaseTask,
+  type ClientPortalLink,
   type ClientRecord,
   type CustomClause,
   type DeviceSession,
   type DraftVersion,
+  type FeeAgreement,
+  type FeePayment,
   type Firm,
   type FirmInvite,
   type FirmMember,
   type FirmRole,
   type FirmWorkRule,
   type FirmWorkScheduleItem,
-  type InvoiceStatus,
   type LegalAppointment,
   type LegalCase,
   type LegalConsultation,
   type LegalDraft,
-  type LegalInvoice,
+  type PowerOfAttorney,
+  type PublicClientPortalRecord,
   type TimelineEvent,
   type TraineeMessage,
   type TraineeWorkItem,
@@ -982,27 +992,93 @@ export async function toggleCaseTaskStatus(
 export async function addCaseDocument(
   firmId: string,
   caseId: string,
-  docInput: Omit<CaseDocument, 'id' | 'caseId' | 'createdAt'>
+  docInput: Omit<CaseDocument, 'id' | 'caseId' | 'createdAt'> & {
+    fileBase64?: string;
+  }
 ): Promise<CaseDocument> {
   const id = makeId('doc');
   const path = `firms/${firmId}/cases/${caseId}/documents/${id}`;
   try {
+    const { fileBase64, ...docFields } = docInput;
+    const attachmentType =
+      docFields.attachmentType ??
+      detectAttachmentType(docFields.fileName, docFields.mimeType);
+
+    const chunks = fileBase64 ? splitBase64IntoChunks(fileBase64) : [];
+    const hasStoredFile = chunks.length > 0;
+    const cleanFileSize =
+      typeof docFields.fileSizeBytes === 'number' && Number.isFinite(docFields.fileSizeBytes)
+        ? Math.max(0, Math.min(10_485_760, Math.round(docFields.fileSizeBytes)))
+        : undefined;
+
     const data: CaseDocument = {
       id,
       caseId,
-      ...docInput,
+      title: docFields.title.trim().slice(0, 250),
+      category: docFields.category.trim().slice(0, 80) || 'مراسلات ومستندات أخرى',
+      fileName: docFields.fileName.trim().slice(0, 250) || 'document.txt',
+      mimeType: (docFields.mimeType ?? 'text/plain').trim().slice(0, 120),
+      extractedText: (docFields.extractedText ?? '').trim().slice(0, 50000),
+      attachmentType,
+      ...(cleanFileSize !== undefined ? { fileSizeBytes: cleanFileSize } : {}),
+      hasStoredFile,
+      chunkCount: chunks.length,
+      uploadedByUid: docFields.uploadedByUid,
+      uploadedByName: docFields.uploadedByName,
       createdAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', id), data);
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'firms', firmId, 'cases', caseId, 'documents', id), data);
+    chunks.forEach((chunkData, index) => {
+      const chunkId = `chunk_${index}`;
+      batch.set(doc(db, 'firms', firmId, 'cases', caseId, 'documents', id, 'chunks', chunkId), {
+        id: chunkId,
+        docId: id,
+        index,
+        data: chunkData,
+        createdByUid: docFields.uploadedByUid,
+        createdAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+
     await addTimelineEvent(firmId, caseId, {
       eventType: 'document_uploaded',
-      summary: `إرفاق مستند: ${docInput.title} (${docInput.fileName})`,
-      actorUid: docInput.uploadedByUid,
-      actorName: docInput.uploadedByName,
+      summary: `إرفاق ${hasStoredFile ? 'ملف مكمل' : 'مستند'}: ${data.title} (${data.fileName})`,
+      actorUid: docFields.uploadedByUid,
+      actorName: docFields.uploadedByName,
     });
     return data;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function loadCaseDocumentFile(
+  firmId: string,
+  caseId: string,
+  docId: string
+): Promise<string> {
+  const path = `firms/${firmId}/cases/${caseId}/documents/${docId}/chunks`;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'firms', firmId, 'cases', caseId, 'documents', docId, 'chunks'),
+        orderBy('index', 'asc'),
+        limit(25)
+      )
+    );
+    if (snap.empty) {
+      throw new Error('لم يتم العثور على نسخة الملف المرفقة لهذا المستند.');
+    }
+    const chunks = snap.docs.map((d) => d.data() as CaseDocumentChunk);
+    return joinBase64Chunks(chunks);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('لم يتم العثور')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
@@ -1016,19 +1092,58 @@ export async function updateCaseDocument(
     fileName: string;
     mimeType?: string;
     extractedText?: string;
+    fileBase64?: string;
+    fileSizeBytes?: number;
+    attachmentType?: CaseDocumentAttachmentType;
   },
   actorUid: string,
   actorName: string
 ): Promise<void> {
   const path = `firms/${firmId}/cases/${caseId}/documents/${docId}`;
   try {
-    await updateDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId), {
+    const attachmentType =
+      updates.attachmentType ?? detectAttachmentType(updates.fileName, updates.mimeType);
+
+    const updatePayload: Record<string, unknown> = {
       title: updates.title.trim().slice(0, 250),
       category: updates.category.trim().slice(0, 80) || 'مستند',
       fileName: updates.fileName.trim().slice(0, 250) || 'document.txt',
       mimeType: (updates.mimeType ?? 'text/plain').trim().slice(0, 120),
       extractedText: (updates.extractedText ?? '').trim().slice(0, 50000),
-    });
+      attachmentType,
+    };
+
+    if (updates.fileBase64) {
+      const newChunks = splitBase64IntoChunks(updates.fileBase64);
+      const oldChunksSnap = await getDocs(
+        collection(db, 'firms', firmId, 'cases', caseId, 'documents', docId, 'chunks')
+      );
+      const batch = writeBatch(db);
+      oldChunksSnap.docs.forEach((oldDoc) => {
+        batch.delete(oldDoc.ref);
+      });
+      newChunks.forEach((chunkData, index) => {
+        const chunkId = `chunk_${index}`;
+        batch.set(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId, 'chunks', chunkId), {
+          id: chunkId,
+          docId,
+          index,
+          data: chunkData,
+          createdByUid: actorUid,
+          createdAt: serverTimestamp(),
+        });
+      });
+      updatePayload.hasStoredFile = newChunks.length > 0;
+      updatePayload.chunkCount = newChunks.length;
+      if (typeof updates.fileSizeBytes === 'number' && Number.isFinite(updates.fileSizeBytes)) {
+        updatePayload.fileSizeBytes = Math.max(0, Math.min(10_485_760, Math.round(updates.fileSizeBytes)));
+      }
+      batch.update(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId), updatePayload);
+      await batch.commit();
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId), updatePayload);
+    }
+
     await addTimelineEvent(firmId, caseId, {
       eventType: 'document_updated',
       summary: `تعديل ملف/مستند القضية: ${updates.title.trim().slice(0, 120)} (${updates.fileName.trim()})`,
@@ -1050,7 +1165,19 @@ export async function deleteCaseDocument(
 ): Promise<void> {
   const path = `firms/${firmId}/cases/${caseId}/documents/${docId}`;
   try {
-    await deleteDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId));
+    const chunksSnap = await getDocs(
+      collection(db, 'firms', firmId, 'cases', caseId, 'documents', docId, 'chunks')
+    );
+    if (!chunksSnap.empty) {
+      const batch = writeBatch(db);
+      chunksSnap.docs.forEach((chunkDoc) => {
+        batch.delete(chunkDoc.ref);
+      });
+      batch.delete(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId));
+      await batch.commit();
+    } else {
+      await deleteDoc(doc(db, 'firms', firmId, 'cases', caseId, 'documents', docId));
+    }
     await addTimelineEvent(firmId, caseId, {
       eventType: 'document_deleted',
       summary: `حذف مستند من القضية: ${docTitle}`,
@@ -1408,78 +1535,6 @@ export async function deleteFirmClient(firmId: string, clientId: string): Promis
     await deleteDoc(doc(db, 'firms', firmId, 'clients', clientId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
-  }
-}
-
-// --- Billing & Invoices ---
-export async function listInvoices(firmId: string): Promise<LegalInvoice[]> {
-  const path = `firms/${firmId}/invoices`;
-  try {
-    const snap = await getDocs(
-      query(collection(db, path), orderBy('createdAt', 'desc'), limit(100))
-    );
-    return snap.docs.map((d) => d.data() as LegalInvoice);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
-  }
-}
-
-export async function createInvoice(
-  firmId: string,
-  invoice: Omit<LegalInvoice, 'id' | 'createdAt' | 'updatedAt'>,
-  actorEmail: string
-): Promise<LegalInvoice> {
-  const id = makeId('inv');
-  const path = `firms/${firmId}/invoices/${id}`;
-  try {
-    const data: LegalInvoice = {
-      ...invoice,
-      id,
-      ...(invoice.caseId ? { caseId: invoice.caseId } : {}),
-      ...(invoice.caseTitle ? { caseTitle: invoice.caseTitle } : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(doc(db, 'firms', firmId, 'invoices', id), data);
-    await logAudit(firmId, {
-      action: 'INVOICE_CREATED',
-      resourceType: 'invoice',
-      resourceId: id,
-      actorUid: invoice.createdByUid,
-      actorEmail,
-      details: `إصدار فاتورة أتعاب رقم ${invoice.invoiceNumber} للموكل ${invoice.clientName} بمبلغ ${invoice.amount} ${invoice.currency}`,
-    });
-    return data;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
-}
-
-export async function updateInvoicePayment(
-  firmId: string,
-  invoiceId: string,
-  paidAmount: number,
-  status: InvoiceStatus,
-  actorUid: string,
-  actorEmail: string
-): Promise<void> {
-  const path = `firms/${firmId}/invoices/${invoiceId}`;
-  try {
-    await updateDoc(doc(db, 'firms', firmId, 'invoices', invoiceId), {
-      paidAmount,
-      status,
-      updatedAt: serverTimestamp(),
-    });
-    await logAudit(firmId, {
-      action: 'INVOICE_UPDATED',
-      resourceType: 'invoice',
-      resourceId: invoiceId,
-      actorUid,
-      actorEmail,
-      details: `تحديث سداد الفاتورة (${invoiceId}) إلى ${paidAmount} — الحالة: ${status}`,
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -2508,5 +2563,465 @@ export async function deleteConsultation(firmId: string, consultationId: string)
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// --- Client Billing, Fee Agreements & Receipts ---
+export async function listFeeAgreements(firmId: string): Promise<FeeAgreement[]> {
+  const path = `firms/${firmId}/feeAgreements`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('updatedAt', 'desc'), limit(120))
+    );
+    return snap.docs.map((d) => d.data() as FeeAgreement);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveFeeAgreement(
+  firmId: string,
+  input: Omit<FeeAgreement, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<FeeAgreement> {
+  const isNew = !input.id;
+  const id = input.id || makeId('fee');
+  const path = `firms/${firmId}/feeAgreements/${id}`;
+
+  const cleanNumber = input.agreementNumber.trim().slice(0, 60) || `FEE-${Date.now().toString().slice(-5)}`;
+  const cleanClientName = input.clientName.trim().slice(0, 200) || 'موكل المكتب';
+  const cleanTitle = input.title.trim().slice(0, 250);
+  const cleanCaseId = (input.caseId ?? '').trim().slice(0, 128);
+  const cleanCaseNumber = (input.caseNumber ?? '').trim().slice(0, 80);
+  const cleanDueDate = (input.dueDate ?? '').trim().slice(0, 40);
+  const cleanNotes = (input.notes ?? '').trim().slice(0, 4000);
+  const cleanAuthorName = input.createdByName.trim().slice(0, 150) || 'عضو المكتب';
+  const safeTotal = Math.max(0, Math.min(10_000_000_000, Number(input.totalAmount) || 0));
+
+  try {
+    if (isNew) {
+      const payload: FeeAgreement = {
+        id,
+        agreementNumber: cleanNumber,
+        clientId: input.clientId.slice(0, 128),
+        clientName: cleanClientName,
+        ...(cleanCaseId ? { caseId: cleanCaseId } : {}),
+        ...(cleanCaseNumber ? { caseNumber: cleanCaseNumber } : {}),
+        title: cleanTitle,
+        agreementType: input.agreementType,
+        totalAmount: safeTotal,
+        currency: input.currency,
+        status: input.status,
+        signedDate: input.signedDate.slice(0, 40),
+        ...(cleanDueDate ? { dueDate: cleanDueDate } : {}),
+        ...(cleanNotes ? { notes: cleanNotes } : {}),
+        createdByUid: input.createdByUid,
+        createdByName: cleanAuthorName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'firms', firmId, 'feeAgreements', id), payload);
+      await logAudit(firmId, {
+        action: 'FEE_AGREEMENT_CREATED',
+        resourceType: 'feeAgreement',
+        resourceId: id,
+        actorUid: input.createdByUid,
+        actorEmail,
+        details: `إنشاء اتفاقية أتعاب (${cleanNumber}) للموكل ${cleanClientName}`,
+      });
+      return payload;
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'feeAgreements', id), {
+        agreementNumber: cleanNumber,
+        clientId: input.clientId.slice(0, 128),
+        clientName: cleanClientName,
+        caseId: cleanCaseId,
+        caseNumber: cleanCaseNumber,
+        title: cleanTitle,
+        agreementType: input.agreementType,
+        totalAmount: safeTotal,
+        currency: input.currency,
+        status: input.status,
+        signedDate: input.signedDate.slice(0, 40),
+        dueDate: cleanDueDate,
+        notes: cleanNotes,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...input,
+        id,
+        agreementNumber: cleanNumber,
+        clientName: cleanClientName,
+        title: cleanTitle,
+        totalAmount: safeTotal,
+        caseId: cleanCaseId || undefined,
+        caseNumber: cleanCaseNumber || undefined,
+        dueDate: cleanDueDate || undefined,
+        notes: cleanNotes || undefined,
+        createdByName: cleanAuthorName,
+      };
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFeeAgreement(firmId: string, agreementId: string): Promise<void> {
+  const path = `firms/${firmId}/feeAgreements/${agreementId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'feeAgreements', agreementId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function listFeePayments(firmId: string): Promise<FeePayment[]> {
+  const path = `firms/${firmId}/feePayments`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('createdAt', 'desc'), limit(200))
+    );
+    return snap.docs.map((d) => d.data() as FeePayment);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function recordFeePayment(
+  firmId: string,
+  input: Omit<FeePayment, 'id' | 'createdAt'> & { nextAgreementStatus?: FeeAgreement['status'] },
+  actorEmail: string
+): Promise<FeePayment> {
+  const id = makeId('rcpt');
+  const path = `firms/${firmId}/feePayments/${id}`;
+
+  const cleanReceiptNumber = input.receiptNumber.trim().slice(0, 60) || `RC-${Date.now().toString().slice(-6)}`;
+  const cleanAgreementTitle = (input.agreementTitle ?? '').trim().slice(0, 250);
+  const cleanClientName = input.clientName.trim().slice(0, 200) || 'موكل المكتب';
+  const cleanCaseId = (input.caseId ?? '').trim().slice(0, 128);
+  const cleanCaseNumber = (input.caseNumber ?? '').trim().slice(0, 80);
+  const cleanReceivedBy = input.receivedByName.trim().slice(0, 150) || 'محصل المكتب';
+  const cleanNotes = (input.notes ?? '').trim().slice(0, 2000);
+  const safeAmount = Math.max(0.01, Math.min(10_000_000_000, Number(input.amount) || 0));
+
+  const payload: FeePayment = {
+    id,
+    receiptNumber: cleanReceiptNumber,
+    agreementId: input.agreementId.slice(0, 128),
+    ...(cleanAgreementTitle ? { agreementTitle: cleanAgreementTitle } : {}),
+    clientId: input.clientId.slice(0, 128),
+    clientName: cleanClientName,
+    ...(cleanCaseId ? { caseId: cleanCaseId } : {}),
+    ...(cleanCaseNumber ? { caseNumber: cleanCaseNumber } : {}),
+    amount: safeAmount,
+    currency: input.currency,
+    paymentMethod: input.paymentMethod,
+    paymentDate: input.paymentDate.slice(0, 40),
+    receivedByName: cleanReceivedBy,
+    ...(cleanNotes ? { notes: cleanNotes } : {}),
+    createdByUid: input.createdByUid,
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'firms', firmId, 'feePayments', id), payload);
+    if (input.nextAgreementStatus) {
+      batch.update(doc(db, 'firms', firmId, 'feeAgreements', input.agreementId), {
+        status: input.nextAgreementStatus,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    await logAudit(firmId, {
+      action: 'FEE_PAYMENT_RECORDED',
+      resourceType: 'feePayment',
+      resourceId: id,
+      actorUid: input.createdByUid,
+      actorEmail,
+      details: `سند قبض (${cleanReceiptNumber}) بمبلغ ${safeAmount} ${input.currency} من ${cleanClientName}`,
+    });
+    return payload;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteFeePayment(firmId: string, paymentId: string): Promise<void> {
+  const path = `firms/${firmId}/feePayments/${paymentId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'feePayments', paymentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Powers of Attorney Registry ---
+export async function listPowersOfAttorney(firmId: string): Promise<PowerOfAttorney[]> {
+  const path = `firms/${firmId}/powersOfAttorney`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('updatedAt', 'desc'), limit(120))
+    );
+    return snap.docs.map((d) => d.data() as PowerOfAttorney);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function savePowerOfAttorney(
+  firmId: string,
+  input: Omit<PowerOfAttorney, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+  actorEmail: string
+): Promise<PowerOfAttorney> {
+  const isNew = !input.id;
+  const id = input.id || makeId('poa');
+  const path = `firms/${firmId}/powersOfAttorney/${id}`;
+
+  const cleanNumber = input.poaNumber.trim().slice(0, 80);
+  const cleanClientName = input.clientName.trim().slice(0, 200) || 'موكل المكتب';
+  const cleanAttorneys = input.attorneyNames.trim().slice(0, 400);
+  const cleanAuthority = input.issuingAuthority.trim().slice(0, 250);
+  const cleanIssueDate = input.issueDate.trim().slice(0, 40);
+  const cleanExpiryDate = (input.expiryDate ?? '').trim().slice(0, 40);
+  const cleanAuthorities = input.authorities.slice(0, 12);
+  const cleanCaseId = (input.caseId ?? '').trim().slice(0, 128);
+  const cleanCaseNumber = (input.caseNumber ?? '').trim().slice(0, 80);
+  const cleanNotes = (input.notes ?? '').trim().slice(0, 4000);
+  const cleanCreatedByName = input.createdByName.trim().slice(0, 150) || 'محامي المكتب';
+
+  try {
+    if (isNew) {
+      const payload: PowerOfAttorney = {
+        id,
+        poaNumber: cleanNumber,
+        poaType: input.poaType,
+        clientId: input.clientId.slice(0, 128),
+        clientName: cleanClientName,
+        attorneyNames: cleanAttorneys,
+        issuingAuthority: cleanAuthority,
+        issueDate: cleanIssueDate,
+        ...(cleanExpiryDate ? { expiryDate: cleanExpiryDate } : {}),
+        status: input.status,
+        authorities: cleanAuthorities,
+        ...(cleanCaseId ? { caseId: cleanCaseId } : {}),
+        ...(cleanCaseNumber ? { caseNumber: cleanCaseNumber } : {}),
+        ...(cleanNotes ? { notes: cleanNotes } : {}),
+        createdByUid: input.createdByUid,
+        createdByName: cleanCreatedByName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(doc(db, 'firms', firmId, 'powersOfAttorney', id), payload);
+      await logAudit(firmId, {
+        action: 'POA_CREATED',
+        resourceType: 'powerOfAttorney',
+        resourceId: id,
+        actorUid: input.createdByUid,
+        actorEmail,
+        details: `قيد وكالة شرعية رقم ${cleanNumber} للموكل ${cleanClientName}`,
+      });
+      return payload;
+    } else {
+      await updateDoc(doc(db, 'firms', firmId, 'powersOfAttorney', id), {
+        poaNumber: cleanNumber,
+        poaType: input.poaType,
+        clientId: input.clientId.slice(0, 128),
+        clientName: cleanClientName,
+        attorneyNames: cleanAttorneys,
+        issuingAuthority: cleanAuthority,
+        issueDate: cleanIssueDate,
+        expiryDate: cleanExpiryDate,
+        status: input.status,
+        authorities: cleanAuthorities,
+        caseId: cleanCaseId,
+        caseNumber: cleanCaseNumber,
+        notes: cleanNotes,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        ...input,
+        id,
+        poaNumber: cleanNumber,
+        clientName: cleanClientName,
+        attorneyNames: cleanAttorneys,
+        issuingAuthority: cleanAuthority,
+        issueDate: cleanIssueDate,
+        expiryDate: cleanExpiryDate || undefined,
+        authorities: cleanAuthorities,
+        caseId: cleanCaseId || undefined,
+        caseNumber: cleanCaseNumber || undefined,
+        notes: cleanNotes || undefined,
+        createdByName: cleanCreatedByName,
+      };
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePowerOfAttorney(firmId: string, poaId: string): Promise<void> {
+  const path = `firms/${firmId}/powersOfAttorney/${poaId}`;
+  try {
+    await deleteDoc(doc(db, 'firms', firmId, 'powersOfAttorney', poaId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Shareable Encrypted Client Portal Links ---
+export async function listClientPortalLinks(firmId: string): Promise<ClientPortalLink[]> {
+  const path = `firms/${firmId}/clientPortalLinks`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('updatedAt', 'desc'), limit(80))
+    );
+    return snap.docs.map((d) => d.data() as ClientPortalLink);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveClientPortalLink(params: {
+  firmId: string;
+  firmName: string;
+  link: Omit<ClientPortalLink, 'createdAt' | 'updatedAt'>;
+  encrypted: {
+    encryptedPayload: string;
+    saltHex: string;
+    ivHex: string;
+  };
+  isNew: boolean;
+  actorEmail: string;
+}): Promise<ClientPortalLink> {
+  const { firmId, firmName, link, encrypted, isNew, actorEmail } = params;
+  const linkId = link.id;
+  const path = `firms/${firmId}/clientPortalLinks/${linkId}`;
+
+  const cleanLabel = link.label.trim().slice(0, 200);
+  const cleanPin = link.pinCode.trim().slice(0, 16);
+  const cleanClientName = link.clientName.trim().slice(0, 200);
+  const cleanAuthor = link.createdByName.trim().slice(0, 150) || 'محامي المكتب';
+  const cleanFirmName = firmName.trim().slice(0, 200) || 'مكتب المحاماة';
+
+  try {
+    const batch = writeBatch(db);
+    const firmLinkRef = doc(db, 'firms', firmId, 'clientPortalLinks', linkId);
+    const publicRef = doc(db, 'clientPortalLinks', linkId);
+
+    if (isNew) {
+      const firmRecord: ClientPortalLink = {
+        ...link,
+        label: cleanLabel,
+        pinCode: cleanPin,
+        clientName: cleanClientName,
+        createdByName: cleanAuthor,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      const publicRecord: PublicClientPortalRecord = {
+        id: linkId,
+        firmId,
+        firmName: cleanFirmName,
+        expiresAt: link.expiresAt,
+        isActive: link.isActive,
+        encryptedPayload: encrypted.encryptedPayload,
+        saltHex: encrypted.saltHex,
+        ivHex: encrypted.ivHex,
+        createdByUid: link.createdByUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(firmLinkRef, firmRecord);
+      batch.set(publicRef, publicRecord);
+      await batch.commit();
+
+      await logAudit(firmId, {
+        action: 'CLIENT_PORTAL_LINK_CREATED',
+        resourceType: 'clientPortalLink',
+        resourceId: linkId,
+        actorUid: link.createdByUid,
+        actorEmail,
+        details: `إنشاء رابط متابعة مؤمن للموكل ${cleanClientName} (${cleanLabel})`,
+      });
+      return firmRecord;
+    } else {
+      batch.update(firmLinkRef, {
+        label: cleanLabel,
+        pinCode: cleanPin,
+        includeFees: link.includeFees,
+        includePoa: link.includePoa,
+        expiresAt: link.expiresAt,
+        isActive: link.isActive,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(publicRef, {
+        firmName: cleanFirmName,
+        expiresAt: link.expiresAt,
+        isActive: link.isActive,
+        encryptedPayload: encrypted.encryptedPayload,
+        saltHex: encrypted.saltHex,
+        ivHex: encrypted.ivHex,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return {
+        ...link,
+        label: cleanLabel,
+        pinCode: cleanPin,
+        clientName: cleanClientName,
+        createdByName: cleanAuthor,
+      };
+    }
+  } catch (err) {
+    handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function revokeClientPortalLink(
+  firmId: string,
+  linkId: string,
+  actorUid: string,
+  actorEmail: string
+): Promise<void> {
+  const path = `firms/${firmId}/clientPortalLinks/${linkId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'firms', firmId, 'clientPortalLinks', linkId), {
+      isActive: false,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'clientPortalLinks', linkId), {
+      isActive: false,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    await logAudit(firmId, {
+      action: 'CLIENT_PORTAL_LINK_REVOKED',
+      resourceType: 'clientPortalLink',
+      resourceId: linkId,
+      actorUid,
+      actorEmail,
+      details: 'إلغاء صلاحية رابط متابعة الموكل',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchPublicClientPortalRecord(
+  tokenId: string
+): Promise<PublicClientPortalRecord | null> {
+  const cleanId = tokenId.trim();
+  if (!cleanId || cleanId.length < 20) return null;
+  const path = `clientPortalLinks/${cleanId}`;
+  try {
+    const snap = await getDoc(doc(db, 'clientPortalLinks', cleanId));
+    if (!snap.exists()) return null;
+    return snap.data() as PublicClientPortalRecord;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
 
 

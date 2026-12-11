@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Edit3,
+  FileCode,
   Megaphone,
   Pin,
   PinOff,
@@ -21,6 +22,7 @@ import {
   printOfficialHtmlDocument,
   resolveFirmLetterhead,
 } from '../lib/letterhead.ts';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   deleteFirmWorkRule,
   listFirmWorkRules,
@@ -101,15 +103,6 @@ const YEMENI_FIRM_RULE_PRESETS: PresetRuleTemplate[] = [
     content:
       '1. يرفع المتدرب خلاصة الأعمال المنجزة في مساحة المتابعة بنهاية كل يوم عمل قبل الساعة 1:00 ظهراً.\n2. يمتنع المتدرب عن إعطاء أي استشارة قانونية نهائية أو تقديم تعهد لموكل أو خصم دون الرجوع المباشر إلى مالك المكتب أو المحامي المشرف.',
   },
-  {
-    title: 'الضوابط المالية واستلام الأتعاب وسندات القبض',
-    category: 'financial',
-    audience: 'all',
-    enforcement: 'mandatory',
-    isPinned: false,
-    content:
-      '1. تُحصّل كافة أتعاب المكتب ومصروفات الدعاوى بموجب فواتير وسندات قبض رسمية مسجلة في نظام المكتب.\n2. لا تُقبل أي مبالغ نقدية أو حوالات شخصية دون قيدها فوراً لدى مسؤول الفوترة وإصدار إيصال معتمد للموكل.',
-  },
 ];
 
 function getTodayIso(): string {
@@ -135,6 +128,7 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
   const [filterAudience, setFilterAudience] = useState<WorkRuleAudience | 'all'>('all');
   const [filterEnforcement, setFilterEnforcement] = useState<WorkRuleEnforcement | 'all'>('all');
   const [activeOnly, setActiveOnly] = useState(false);
+  const [wordPreviewOpen, setWordPreviewOpen] = useState(false);
 
   // Add / Edit Form
   const [showForm, setShowForm] = useState(false);
@@ -346,7 +340,7 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
     setError('');
     setStatusMsg('');
     try {
-      const body = `تعميم إداري من قواعد العمل (${WORK_RULE_ENFORCEMENT_LABELS_AR[rule.enforcement]}):\n【${rule.title}】\nالفئة: ${WORK_RULE_CATEGORY_LABELS_AR[rule.category]} · الموجّه إلى: ${WORK_RULE_AUDIENCE_LABELS_AR[rule.audience]}\n\n${rule.content}`;
+      const body = `تعميم إداري من قواعد العمل (${WORK_RULE_ENFORCEMENT_LABELS_AR[rule.enforcement]}):\n【${rule.title}】\nالفئة: ${WORK_RULE_CATEGORY_LABELS_AR[rule.category] || 'تعليمات إدارية عامة'} · الموجّه إلى: ${WORK_RULE_AUDIENCE_LABELS_AR[rule.audience] || 'جميع أعضاء المكتب'}\n\n${rule.content}`;
       await sendTraineeMessage(firm.id, {
         traineeUid: 'all',
         traineeName: 'تعميم عام لجميع المتدربين',
@@ -365,7 +359,7 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
   };
 
   const handleCopyRule = async (rule: FirmWorkRule) => {
-    const text = `${rule.title}\n(${WORK_RULE_CATEGORY_LABELS_AR[rule.category]} · ${WORK_RULE_ENFORCEMENT_LABELS_AR[rule.enforcement]})\n\n${rule.content}`;
+    const text = `${rule.title}\n(${WORK_RULE_CATEGORY_LABELS_AR[rule.category] || 'تعليمات إدارية عامة'} · ${WORK_RULE_ENFORCEMENT_LABELS_AR[rule.enforcement]})\n\n${rule.content}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(rule.id);
@@ -389,7 +383,7 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
     });
   }, [rules, searchQuery, filterCategory, filterAudience, filterEnforcement, activeOnly]);
 
-  const handlePrintCharter = () => {
+  const charterDocument = useMemo(() => {
     const printable = filteredRules.filter((r) => r.isActive);
     const listToPrint = printable.length > 0 ? printable : filteredRules;
     const bodyContent =
@@ -398,23 +392,38 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
         : listToPrint
             .map(
               (r, idx) =>
-                `${idx + 1}. ${r.title}\nالتصنيف: ${WORK_RULE_CATEGORY_LABELS_AR[r.category]} | الفئة المستهدفة: ${WORK_RULE_AUDIENCE_LABELS_AR[r.audience]} | درجة الإلزام: ${WORK_RULE_ENFORCEMENT_LABELS_AR[r.enforcement]}${
+                `${idx + 1}. ${r.title}\nالتصنيف: ${WORK_RULE_CATEGORY_LABELS_AR[r.category] || 'تعليمات إدارية عامة'} | الفئة المستهدفة: ${WORK_RULE_AUDIENCE_LABELS_AR[r.audience] || 'جميع أعضاء المكتب'} | درجة الإلزام: ${WORK_RULE_ENFORCEMENT_LABELS_AR[r.enforcement]}${
                   r.effectiveDate ? ` | تاريخ السريان: ${r.effectiveDate}` : ''
                 }\n\n${r.content}`
             )
             .join('\n\n────────────────────────\n\n');
-
-    const html = buildLegalDraftPrintHtml({
-      letterhead: resolveFirmLetterhead(firm),
-      docType: 'لائحة وقواعد العمل الداخلية',
+    return {
       title: `دليل قواعد العمل والتعليمات — ${firm.name}`,
-      status: 'approved',
-      version: 1,
       content: bodyContent,
       citations: [
         `صادر ومعتمد من إدارة ${firm.name}`,
         `إجمالي البنود المعتمدة في الدليل: ${listToPrint.length}`,
       ],
+      tableColumns: ['#', 'البند التنظيمي', 'التصنيف', 'الفئة المستهدفة', 'الإلزام'],
+      tableRows: listToPrint.map((r, idx) => [
+        String(idx + 1),
+        r.title,
+        WORK_RULE_CATEGORY_LABELS_AR[r.category] || 'عامة',
+        WORK_RULE_AUDIENCE_LABELS_AR[r.audience] || 'الجميع',
+        WORK_RULE_ENFORCEMENT_LABELS_AR[r.enforcement],
+      ]),
+    };
+  }, [filteredRules, firm.name]);
+
+  const handlePrintCharter = () => {
+    const html = buildLegalDraftPrintHtml({
+      letterhead: resolveFirmLetterhead(firm),
+      docType: 'لائحة وقواعد العمل الداخلية',
+      title: charterDocument.title,
+      status: 'approved',
+      version: 1,
+      content: charterDocument.content,
+      citations: charterDocument.citations,
     });
     printOfficialHtmlDocument(html, `قواعد العمل - ${firm.name}`);
   };
@@ -450,6 +459,15 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setWordPreviewOpen(true)}
+              disabled={rules.length === 0}
+              className="px-3 py-2 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <FileCode className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span>معاينة A4 (Word / PDF)</span>
+            </button>
             <button
               type="button"
               onClick={handlePrintCharter}
@@ -832,9 +850,9 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span>التصنيف: {WORK_RULE_CATEGORY_LABELS_AR[rule.category]}</span>
+                      <span>التصنيف: {WORK_RULE_CATEGORY_LABELS_AR[rule.category] || 'تعليمات إدارية عامة'}</span>
                       <span>·</span>
-                      <span>المستهدفون: {WORK_RULE_AUDIENCE_LABELS_AR[rule.audience]}</span>
+                      <span>المستهدفون: {WORK_RULE_AUDIENCE_LABELS_AR[rule.audience] || 'جميع أعضاء المكتب'}</span>
                       {rule.effectiveDate && (
                         <>
                           <span>·</span>
@@ -950,6 +968,24 @@ export const FirmWorkRulesPanel: React.FC<FirmWorkRulesPanelProps> = ({
             );
           })}
         </div>
+      )}
+
+      {wordPreviewOpen && (
+        <WordDocumentPreviewEditorModal
+          isOpen={wordPreviewOpen}
+          onClose={() => setWordPreviewOpen(false)}
+          initialTitle={charterDocument.title}
+          initialDocType="لائحة وقواعد العمل الداخلية"
+          initialContent={charterDocument.content}
+          initialCitations={charterDocument.citations}
+          initialStatus="approved"
+          statusLabel="لائحة تنظيمية معتمدة بالمكتب"
+          initialHideDraftBanner={true}
+          tableColumns={charterDocument.tableRows.length > 0 ? charterDocument.tableColumns : undefined}
+          tableRows={charterDocument.tableRows.length > 0 ? charterDocument.tableRows : undefined}
+          letterhead={resolveFirmLetterhead(firm)}
+          fileNamePrefix="قواعد-العمل"
+        />
       )}
     </div>
   );

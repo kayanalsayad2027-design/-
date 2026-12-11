@@ -13,10 +13,22 @@ import {
   Mic,
   Square,
   X,
+  Scale,
+  ShieldAlert,
+  Copy,
+  Check,
+  FileCode,
+  Printer,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
+import {
+  buildDocumentA4BodyHtml,
+  printOfficialHtmlDocument,
+  resolveFirmLetterhead,
+} from '../lib/letterhead.ts';
 import { listAgentLogs, loadCaseBundle, logAgentExecution } from '../services/firmService.ts';
 import { AgentTrainingPanel } from './AgentTrainingPanel.tsx';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   ROLE_PERMISSIONS,
   type AgentDescriptor,
@@ -24,6 +36,7 @@ import {
   type AgentId,
   type AgentLog,
   type AgentTrainingEntry,
+  type Firm,
   type FirmMember,
   type LegalCase,
   type YemeniLegislation,
@@ -32,86 +45,88 @@ import {
 const DEFAULT_AGENTS: AgentDescriptor[] = [
   {
     id: 'orchestrator',
-    nameAr: 'المنسق القانوني (Legal Orchestrator)',
+    nameAr: 'المنسق القانوني العام (Legal Orchestrator)',
     nameEn: 'Legal Orchestrator',
-    specialty: 'تحليل طلب المحامي وتوجيهه للوكلاء المختصين وتنسيق خطة العمل.',
-    permissions: 'قراءة السياق وتنسيق المهام دون اعتماد نهائي',
+    specialty: 'تحليل استراتيجي فائق للنزاع، تفكيكه لمسائل إجرائية وموضوعية، وتنسيق خطة عمل الوكلاء المتقدمة.',
+    permissions: 'تحليل شامل وهندسة مسارات المعالجة القانونية بدون اعتماد نهائي',
   },
   {
     id: 'research',
-    nameAr: 'وكيل البحث القانوني (Legal Research)',
+    nameAr: 'وكيل البحث والتحري التشريعي (Legal Research)',
     nameEn: 'Legal Research Agent',
-    specialty: 'البحث الموثق في التشريعات اليمنية عبر RAG.',
-    permissions: 'إرجاع نصوص موثقة بمصادرها فقط',
+    specialty: 'استقصاء النصوص في التشريعات اليمنية، ومطابقة سوابق ومبادئ المحكمة العليا، واستخراج المواد الموثقة عبر RAG.',
+    permissions: 'الوصول للمكتبة القانونية الموثقة واستخراج النصوص المعتمدة بمصادرها',
   },
   {
     id: 'drafting',
-    nameAr: 'وكيل الصياغة القانونية (Legal Drafting)',
+    nameAr: 'وكيل الصياغة القضائية الرفيعة (Legal Drafting)',
     nameEn: 'Legal Drafting Agent',
-    specialty: 'صياغة مسودات الصحف والمذكرات والإنذارات والعقود.',
-    permissions: 'إنتاج مسودات خاضعة لاعتماد المحامي',
+    specialty: 'صياغة لوائح الدعاوى، المذكرات الجوابية، ومذكرات الاستئناف والنقض بأسلوب قضائي يمني محكم ورصين.',
+    permissions: 'إنتاج مسودات قضائية خاضعة لمراجعة واعتماد المحامي',
   },
   {
     id: 'case_analysis',
-    nameAr: 'وكيل تحليل القضايا (Case Analysis)',
+    nameAr: 'وكيل التكييف وتحليل القضايا (Case Analysis)',
     nameEn: 'Case Analysis Agent',
-    specialty: 'تحليل وقائع القضية ونقاط القوة والضعف والتكييف القانوني.',
-    permissions: 'تحليل استشاري لملف القضية',
+    specialty: 'تفكيك وقائع النزاع، بيان التكييف القانوني السليم، تقدير مخاطر التقاضي، وتوزيع عبء الإثبات وفق القانون اليمني.',
+    permissions: 'تحليل وقائع النزاع والتقييم الاستشاري لملف القضية',
   },
   {
     id: 'defense_strategy',
-    nameAr: 'وكيل استراتيجيات الدفاع (Defense Strategy)',
+    nameAr: 'وكيل استراتيجيات الدفاع والدفوع (Defense Strategy)',
     nameEn: 'Defense Strategy Agent',
-    specialty: 'اقتراح الدفوع الشكلية والموضوعية وفق قانون المرافعات.',
-    permissions: 'مقترحات دفوع للمراجعة',
+    specialty: 'بناء خطة الدفوع الشكلية (المواد 185-186 مرافعات) والدفوع الموضوعية وطلبات الإثبات واليمين الحاسمة.',
+    permissions: 'صياغة استراتيجيات التقاضي والدفوع للمراجعة والاعتماد',
   },
   {
     id: 'contract_review',
-    nameAr: 'وكيل مراجعة العقود (Contract Review)',
+    nameAr: 'وكيل تدقيق وهندسة العقود (Contract Review)',
     nameEn: 'Contract Review Agent',
-    specialty: 'فحص العقود وكشف المخاطر القانونية واقتراح الصياغات البديلة.',
-    permissions: 'تحليل تعاقدي خاضع للمراجعة',
+    specialty: 'فحص مصفوفة المخاطر التعاقدية، كشف البنود المجحفة والمخالفة للنظام العام، واقتراح بدائل تحصينية متوازنة.',
+    permissions: 'فحص بنود الاتفاقيات وتوليد الصياغات الحمائية المقترحة',
   },
   {
     id: 'ocr',
-    nameAr: 'وكيل استخراج النصوص (OCR Agent)',
+    nameAr: 'وكيل استخراج الوثائق الذكي (OCR Agent)',
     nameEn: 'OCR Agent',
-    specialty: 'استخراج النصوص من صور المستندات وملفات PDF.',
-    permissions: 'استخراج نصي دقيق دون تحريف',
+    specialty: 'استخراج وتدقيق النصوص العربية من صور المستندات والمخطوطات والمستندات الممسوحة ضوئياً بدقة فائقة.',
+    permissions: 'تحويل الصور والوثائق إلى نص عربي قانوني منقح',
   },
   {
     id: 'legal_review',
-    nameAr: 'وكيل التدقيق والمراجعة (Legal Review)',
+    nameAr: 'وكيل التدقيق اللغوي والشرعي (Legal Review)',
     nameEn: 'Legal Review Agent',
-    specialty: 'مراجعة الصياغة القانونية والتحقق من الأسانيد والمراجع.',
-    permissions: 'تدقيق جودة الصياغة',
+    specialty: 'التدقيق النهائي لاتساق الأسانيد مع الوقائع، والتحقق من سلامة المصطلحات الفقهية والقضائية اليمنية.',
+    permissions: 'تدقيق الجودة وإبراز الملاحظات الإلزامية للمحامي',
   },
   {
     id: 'deadline',
-    nameAr: 'وكيل المواعيد والإجراءات (Deadline Agent)',
+    nameAr: 'وكيل المواعيد والإجراءات النظامية (Deadline Agent)',
     nameEn: 'Deadline Agent',
-    specialty: 'متابعة المدد القانونية ومواعيد الاستئناف والنقض.',
-    permissions: 'تنبيهات استرشادية للمواعيد',
+    specialty: 'حساب وضبط مواعيد الطعون والإجراءات القضائية وفق قانون المرافعات اليمني واحتساب مسافات الطريق.',
+    permissions: 'تنبيهات استرشادية للمدد والمواعيد الإجرائية',
   },
   {
     id: 'petition_evaluator',
-    nameAr: 'وكيل مقيم العرائض (Petition Evaluator)',
+    nameAr: 'وكيل مقيم العرائض والمذكرات (Petition Evaluator)',
     nameEn: 'Petition Evaluator Agent',
-    specialty: 'تقييم العرائض والمذكرات القانونية، فحص استيفائها للمتطلبات الشكلية والموضوعية، واقتراح التعديلات والتطوير.',
-    permissions: 'تقييم العرائض واقتراح تعديلات وتحسينات للمحامي',
+    specialty: 'تقييم معياري شامل (درجة من 100) للعرائض، فحص الأركان الشكلية والموضوعية، ورصد الثغرات وتقديم تعديلات دقيقة.',
+    permissions: 'تقييم احترافي وتقديم مسودات تصويبية فورية للمحامي',
   },
 ];
 
 const PIPELINE_STEPS: Array<{ agentId: AgentId; label: string }> = [
-  { agentId: 'research', label: '1. البحث المرجعي (RAG)' },
-  { agentId: 'defense_strategy', label: '2. استراتيجية الدفاع والدفوع' },
-  { agentId: 'drafting', label: '3. الصياغة القانونية' },
-  { agentId: 'petition_evaluator', label: '4. مقيم العرائض وإبداء التعديلات' },
-  { agentId: 'legal_review', label: '5. التدقيق والمراجعة' },
+  { agentId: 'research', label: '1. البحث والتحري التشريعي وسوابق المحكمة العليا (RAG)' },
+  { agentId: 'case_analysis', label: '2. التكييف وتحليل الوقائع وتقدير الموقف' },
+  { agentId: 'defense_strategy', label: '3. هندسة الدفوع واستراتيجية الدفاع' },
+  { agentId: 'drafting', label: '4. الصياغة القضائية الرفيعة' },
+  { agentId: 'petition_evaluator', label: '5. مقيم العرائض والتدقيق المعياري' },
+  { agentId: 'legal_review', label: '6. التدقيق النهائي والتأصيل' },
 ];
 
 interface MultiAgentStudioProps {
   firmId: string;
+  firm?: Firm;
   currentMember: FirmMember;
   cases: LegalCase[];
   customLaws: YemeniLegislation[];
@@ -137,6 +152,7 @@ function arrayBufferToBase64Chunked(buffer: ArrayBuffer): string {
 
 export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
   firmId,
+  firm,
   currentMember,
   cases,
   customLaws,
@@ -167,6 +183,14 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
   const [error, setError] = useState('');
   const [result, setResult] = useState<AgentExecutionResponse | null>(null);
   const [logs, setLogs] = useState<AgentLog[]>([]);
+  const [copiedOutput, setCopiedOutput] = useState(false);
+  const [wordPreviewDoc, setWordPreviewDoc] = useState<{
+    title: string;
+    docType: string;
+    content: string;
+    citations: string[];
+    summaryRows: Array<{ label: string; value: string }>;
+  } | null>(null);
 
   const refreshLogs = async () => {
     try {
@@ -490,13 +514,122 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
     (t) => t.isActive && (t.targetAgentId === 'all' || t.targetAgentId === selectedAgent)
   ).length;
 
+  const letterhead = resolveFirmLetterhead(firm);
+  const selectedCaseObj = cases.find((c) => c.id === selectedCaseId);
+
+  const buildSingleAgentExportData = (res: AgentExecutionResponse) => {
+    const detailed = String(res.structuredOutput.detailedResult || '').trim();
+    const keyPoints = Array.isArray(res.structuredOutput.keyPoints)
+      ? (res.structuredOutput.keyPoints as string[])
+      : [];
+    const precedents = Array.isArray(res.structuredOutput.citedPrecedents)
+      ? (res.structuredOutput.citedPrecedents as string[])
+      : [];
+    const score =
+      typeof res.structuredOutput.riskAssessmentScore === 'number'
+        ? res.structuredOutput.riskAssessmentScore
+        : null;
+
+    const parts = [
+      `أولاً: الملخص التنفيذي\n${res.summary}`,
+      detailed ? `ثانياً: التحليل والصياغة القانونية التفصيلية\n${detailed}` : '',
+      keyPoints.length > 0
+        ? `ثالثاً: النقاط والدفوع والإجراءات الجوهرية\n${keyPoints.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
+        : '',
+      precedents.length > 0
+        ? `رابعاً: سوابق المحكمة العليا المستشهد بها\n${precedents.map((p) => `• ${p}`).join('\n')}`
+        : '',
+    ].filter(Boolean);
+
+    const citations = res.citations.map(
+      (c) =>
+        `المادة (${c.articleNumber}) من ${c.lawTitle} رقم (${c.lawNumber}) لسنة ${c.year}م [${c.source}]`
+    );
+
+    const summaryRows: Array<{ label: string; value: string }> = [
+      { label: 'الوكيل المنفذ', value: res.agentNameAr },
+      ...(selectedCaseObj
+        ? [{ label: 'القضية المرتبطة', value: `${selectedCaseObj.caseNumber} — ${selectedCaseObj.title}` }]
+        : []),
+      ...(score !== null ? [{ label: 'مؤشر التقييم القانوني', value: `${score} / 100` }] : []),
+    ];
+
+    return {
+      title: `مخرجات ${res.agentNameAr}${selectedCaseObj ? ` — ${selectedCaseObj.caseNumber}` : ''}`,
+      docType: 'دراسة ومذكرة قانونية ذكية',
+      content: parts.join('\n\n────────────────────────\n\n'),
+      citations,
+      summaryRows,
+    };
+  };
+
+  const buildFullPipelineExportData = () => {
+    const content = pipelineResults
+      .map((pr, idx) => {
+        const detail = String(pr.structuredOutput.detailedResult || pr.summary).trim();
+        return `المرحلة (${idx + 1}): ${pr.agentNameAr}\nالملخص: ${pr.summary}\n\n${detail}`;
+      })
+      .join('\n\n════════════════════════\n\n');
+
+    const allCitations = Array.from(
+      new Set(
+        pipelineResults.flatMap((pr) =>
+          pr.citations.map(
+            (c) =>
+              `المادة (${c.articleNumber}) من ${c.lawTitle} رقم (${c.lawNumber}) لسنة ${c.year}م [${c.source}]`
+          )
+        )
+      )
+    );
+
+    return {
+      title: `التقرير الشامل للمسار القانوني المتكامل${selectedCaseObj ? ` — قضية ${selectedCaseObj.caseNumber}` : ''}`,
+      docType: 'ملف دراسة قضائية متكامل',
+      content,
+      citations: allCitations,
+      summaryRows: [
+        { label: 'عدد المراحل المنفذة', value: `${pipelineResults.length} مراحل` },
+        ...(selectedCaseObj
+          ? [{ label: 'القضية', value: `${selectedCaseObj.caseNumber} — ${selectedCaseObj.title}` }]
+          : []),
+        { label: 'المحامي المسؤول', value: currentMember.displayName },
+      ],
+    };
+  };
+
+  const handleCopyResult = async (res: AgentExecutionResponse) => {
+    try {
+      const exportData = buildSingleAgentExportData(res);
+      await navigator.clipboard.writeText(`${exportData.title}\n\n${exportData.content}`);
+      setCopiedOutput(true);
+      setTimeout(() => setCopiedOutput(false), 2500);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
+
+  const handlePrintResult = (res: AgentExecutionResponse) => {
+    const exportData = buildSingleAgentExportData(res);
+    const bodyHtml = buildDocumentA4BodyHtml({
+      letterhead,
+      docType: exportData.docType,
+      title: exportData.title,
+      status: 'draft',
+      statusLabel: 'مسودة استرشادية صادرة عن منظومة الوكلاء — خاضعة لاعتماد المحامي',
+      summaryRows: exportData.summaryRows,
+      content: exportData.content,
+      citations: exportData.citations,
+    });
+    printOfficialHtmlDocument(bodyHtml, exportData.title);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">منظومة الوكلاء القانونيين المتخصصين</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            9 وكلاء ذكاء اصطناعي مرتبطين بمحرك RAG للتشريعات اليمنية ومكتبة المكتب · تخضع كل النتائج
+            {DEFAULT_AGENTS.length} وكلاء ذكاء اصطناعي مرتبطين بمحرك RAG للتشريعات اليمنية ومكتبة المكتب · تخضع كل النتائج
             لمراجعة واعتماد المحامي
           </p>
         </div>
@@ -794,9 +927,19 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
           {/* Multi-Agent Pipeline Trail */}
           {pipelineResults.length > 0 && (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-              <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                مراحل المسار متعدد الوكلاء ({pipelineResults.length} / {PIPELINE_STEPS.length})
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  مراحل المسار متعدد الوكلاء ({pipelineResults.length} / {PIPELINE_STEPS.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setWordPreviewDoc(buildFullPipelineExportData())}
+                  className="px-3 py-1.5 text-[11px] font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded-lg flex items-center gap-1.5"
+                >
+                  <FileCode className="w-3.5 h-3.5" />
+                  <span>تصدير التقرير الشامل (Word / PDF)</span>
+                </button>
+              </div>
               <div className="flex flex-wrap gap-2">
                 {pipelineResults.map((pr, idx) => (
                   <button
@@ -826,24 +969,50 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                     مخرجات {result.agentNameAr}
                   </h3>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSendOutputToEditor({
-                      title: `مسودة ${result.agentNameAr}`,
-                      content: String(result.structuredOutput.detailedResult || result.summary),
-                      caseId: selectedCaseId || undefined,
-                      citations: result.citations.map(
-                        (c) =>
-                          `المادة (${c.articleNumber}) من ${c.lawTitle} رقم (${c.lawNumber}) لسنة ${c.year}م [${c.source}]`
-                      ),
-                    })
-                  }
-                  className="px-3 py-1.5 text-xs font-medium bg-amber-800 dark:bg-amber-700 text-white rounded-lg hover:bg-amber-900 dark:hover:bg-amber-600 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <FilePenLine className="w-3.5 h-3.5" />
-                  <span>فتح كمسودة في المحرر</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyResult(result)}
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    {copiedOutput ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedOutput ? 'تم النسخ' : 'نسخ المخرج'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWordPreviewDoc(buildSingleAgentExportData(result))}
+                    className="px-3 py-1.5 text-xs font-medium bg-sky-600 hover:bg-sky-700 text-white rounded-lg flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <FileCode className="w-3.5 h-3.5" />
+                    <span>معاينة A4 (Word / PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePrintResult(result)}
+                    className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>طباعة PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSendOutputToEditor({
+                        title: `مسودة ${result.agentNameAr}`,
+                        content: String(result.structuredOutput.detailedResult || result.summary),
+                        caseId: selectedCaseId || undefined,
+                        citations: result.citations.map(
+                          (c) =>
+                            `المادة (${c.articleNumber}) من ${c.lawTitle} رقم (${c.lawNumber}) لسنة ${c.year}م [${c.source}]`
+                        ),
+                      })
+                    }
+                    className="px-3 py-1.5 text-xs font-medium bg-amber-800 dark:bg-amber-700 text-white rounded-lg hover:bg-amber-900 dark:hover:bg-amber-600 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <FilePenLine className="w-3.5 h-3.5" />
+                    <span>فتح كمسودة في المحرر</span>
+                  </button>
+                </div>
               </div>
 
               {result.warnings.length > 0 && (
@@ -858,14 +1027,30 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
               )}
 
               <div className="space-y-3 text-xs">
+                {typeof result.structuredOutput.riskAssessmentScore === 'number' && (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-lg flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                        مؤشر القوة والاكتمال القانوني:
+                      </span>
+                      <span className="text-xs text-emerald-700 dark:text-emerald-300">
+                        تقييم استراتيجي للأسانيد والوقائع والدفوع
+                      </span>
+                    </div>
+                    <span className="px-2.5 py-1 bg-emerald-600 text-white font-extrabold rounded-md text-xs font-mono-num">
+                      {result.structuredOutput.riskAssessmentScore} / 100
+                    </span>
+                  </div>
+                )}
+
                 <div>
                   <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">الملخص التنفيذي:</p>
                   <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{result.summary}</p>
                 </div>
 
                 <div>
-                  <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">التفاصيل / الصياغة المقترحة:</p>
-                  <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">التفاصيل / الصياغة القضائية المقترحة:</p>
+                  <div className="p-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed font-sans text-xs">
                     {String(result.structuredOutput.detailedResult || '')}
                   </div>
                 </div>
@@ -873,7 +1058,7 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                 {Array.isArray(result.structuredOutput.keyPoints) &&
                   result.structuredOutput.keyPoints.length > 0 && (
                     <div>
-                      <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">النقاط والإجراءات:</p>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100 mb-1">النقاط والدفوع والإجراءات الجوهرية:</p>
                       <ul className="list-disc pr-5 space-y-1 text-slate-700 dark:text-slate-300">
                         {(result.structuredOutput.keyPoints as string[]).map((pt, i) => (
                           <li key={i}>{pt}</li>
@@ -882,11 +1067,32 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                     </div>
                   )}
 
+                {Array.isArray(result.structuredOutput.citedPrecedents) &&
+                  result.structuredOutput.citedPrecedents.length > 0 && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <p className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 text-xs">
+                        <Scale className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                        <span>مبادئ وسوابق المحكمة العليا للجمهورية اليمنية المستشهد بها:</span>
+                      </p>
+                      <div className="space-y-1.5">
+                        {(result.structuredOutput.citedPrecedents as string[]).map((pr, i) => (
+                          <div
+                            key={i}
+                            className="p-2.5 bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200/60 dark:border-indigo-800/60 rounded-lg text-xs text-indigo-900 dark:text-indigo-200 flex items-start gap-2"
+                          >
+                            <span className="font-bold text-indigo-600 dark:text-indigo-400">§</span>
+                            <span>{pr}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                 {result.citations.length > 0 && (
                   <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                     <p className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                       <BookOpen className="w-4 h-4 text-amber-800 dark:text-amber-400" />
-                      <span>المواد والنصوص القانونية المسترجعة ({result.citations.length}):</span>
+                      <span>المواد والنصوص القانونية المسترجعة عبر RAG ({result.citations.length}):</span>
                     </p>
                     <div className="space-y-2">
                       {result.citations.map((cit) => (
@@ -933,17 +1139,29 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
                 {/* Handoff Bar to Next Agent */}
                 <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
                   <span className="text-slate-500 dark:text-slate-400">تمرير التحليل إلى وكيل تالٍ:</span>
-                  {(['defense_strategy', 'drafting', 'petition_evaluator', 'legal_review', 'deadline'] as AgentId[])
+                  {(
+                    [
+                      'research',
+                      'case_analysis',
+                      'defense_strategy',
+                      'drafting',
+                      'petition_evaluator',
+                      'contract_review',
+                      'legal_review',
+                      'deadline',
+                    ] satisfies AgentId[]
+                  )
                     .filter((id) => id !== result.agentId)
                     .map((id) => {
-                      const desc = DEFAULT_AGENTS.find((a) => a.id === id)!;
+                      const desc = DEFAULT_AGENTS.find((a) => a.id === id);
+                      if (!desc) return null;
                       return (
                         <button
                           key={id}
                           type="button"
                           disabled={busy}
                           onClick={() => handleHandoffToAgent(id)}
-                          className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
+                          className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap transition-colors"
                         >
                           <span>{desc.nameAr.split('(')[0].trim()}</span>
                           <ArrowLeft className="w-3 h-3" />
@@ -981,6 +1199,22 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
           </div>
         </div>
         </div>
+      )}
+
+      {wordPreviewDoc && (
+        <WordDocumentPreviewEditorModal
+          isOpen={Boolean(wordPreviewDoc)}
+          onClose={() => setWordPreviewDoc(null)}
+          initialTitle={wordPreviewDoc.title}
+          initialDocType={wordPreviewDoc.docType}
+          initialContent={wordPreviewDoc.content}
+          initialCitations={wordPreviewDoc.citations}
+          initialStatus="draft"
+          statusLabel="مخرج استرشادي من الوكلاء الذكيين — يخضع لاعتماد المحامي"
+          summaryRows={wordPreviewDoc.summaryRows}
+          letterhead={letterhead}
+          fileNamePrefix="مخرجات-الوكلاء"
+        />
       )}
     </div>
   );

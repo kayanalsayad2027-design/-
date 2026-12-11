@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Briefcase,
   Users,
@@ -13,6 +13,18 @@ import {
   AlertTriangle,
   CheckCircle2,
   Bell,
+  BookMarked,
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Edit3,
+  ExternalLink,
+  RotateCcw,
+  Save,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { assessCaseHealth, type CaseHealthAssessment } from '../lib/caseAnalytics.ts';
 import type { FirmCaseScheduleBundle } from '../services/firmService.ts';
@@ -21,6 +33,11 @@ import { WeeklyActivityChart } from './WeeklyActivityChart.tsx';
 import { UpcomingHearings48hSection } from './UpcomingHearings48hSection.tsx';
 import { toTimelineDate } from '../lib/caseTimeline.ts';
 import {
+  DEFAULT_INITIAL_BOOKMARKS,
+  saveLegalBookmarks,
+  useLegalBookmarks,
+} from '../lib/legalBookmarks.ts';
+import {
   APPOINTMENT_TYPE_LABELS_AR,
   CASE_STATUS_LABELS_AR,
   type AuditLog,
@@ -28,9 +45,9 @@ import {
   type Firm,
   type FirmMember,
   type LegalAppointment,
+  type LegalBookmark,
   type LegalCase,
   type LegalDraft,
-  type LegalInvoice,
 } from '../types/legal.ts';
 
 export type NavTab =
@@ -43,10 +60,18 @@ export type NavTab =
   | 'agents'
   | 'editor'
   | 'contracts'
-  | 'billing'
   | 'firm'
   | 'settings'
-  | 'support';
+  | 'support'
+  | 'precedents'
+  | 'expenses'
+  | 'whatsapp'
+  | 'court_fees'
+  | 'client_portal'
+  | 'wizard'
+  | 'fee_management'
+  | 'poa_registry'
+  | 'diff_compare';
 
 interface DashboardViewProps {
   firm: Firm;
@@ -54,14 +79,14 @@ interface DashboardViewProps {
   cases: LegalCase[];
   drafts: LegalDraft[];
   auditLogs: AuditLog[];
-  invoices?: LegalInvoice[];
   appointments?: LegalAppointment[];
   caseSchedules?: FirmCaseScheduleBundle;
   currentMember?: FirmMember;
-  canManageBilling?: boolean;
   onNavigate: (tab: NavTab) => void;
   onOpenCase: (caseId: string) => void;
   onOpenCasesByHealth?: (level: 'all' | 'red' | 'yellow' | 'green') => void;
+  onOpenBookmarkInLibrary?: (bookmark: LegalBookmark) => void;
+  onInsertCitationToEditor?: (citationText: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -70,21 +95,80 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   cases,
   drafts,
   auditLogs,
-  invoices = [],
   appointments = [],
   caseSchedules = { hearings: [], tasks: [], timelineEvents: [] },
   currentMember,
-  canManageBilling = false,
   onNavigate,
   onOpenCase,
   onOpenCasesByHealth,
+  onOpenBookmarkInLibrary,
+  onInsertCitationToEditor,
 }) => {
+  // Legal Bookmarks Engine & State
+  const { bookmarks, removeBookmark, updateBookmarkNote, refreshBookmarks } = useLegalBookmarks(firm.id);
+  const [bookmarkSearch, setBookmarkSearch] = useState('');
+  const [selectedLawFilter, setSelectedLawFilter] = useState<string>('all');
+  const [expandedBookmarkIds, setExpandedBookmarkIds] = useState<Record<string, boolean>>({});
+  const [editingNoteBookmarkId, setEditingNoteBookmarkId] = useState<string | null>(null);
+  const [bookmarkNoteText, setBookmarkNoteText] = useState('');
+  const [copiedBookmarkId, setCopiedBookmarkId] = useState<string | null>(null);
+
+  const uniqueLawsInBookmarks = useMemo(() => {
+    const map = new Map<string, { id: string; title: string; count: number }>();
+    for (const b of bookmarks) {
+      const existing = map.get(b.lawId);
+      if (existing) {
+        existing.count++;
+      } else {
+        map.set(b.lawId, { id: b.lawId, title: b.lawTitle, count: 1 });
+      }
+    }
+    return Array.from(map.values());
+  }, [bookmarks]);
+
+  const filteredBookmarks = useMemo(() => {
+    let list = bookmarks;
+    if (selectedLawFilter !== 'all') {
+      list = list.filter((b) => b.lawId === selectedLawFilter);
+    }
+    if (bookmarkSearch.trim()) {
+      const q = bookmarkSearch.trim().toLowerCase();
+      list = list.filter(
+        (b) =>
+          b.text.toLowerCase().includes(q) ||
+          b.lawTitle.toLowerCase().includes(q) ||
+          b.articleNumber.includes(q) ||
+          (b.note && b.note.toLowerCase().includes(q)) ||
+          (b.chapter && b.chapter.toLowerCase().includes(q))
+      );
+    }
+    return list;
+  }, [bookmarks, selectedLawFilter, bookmarkSearch]);
+
+  const handleCopyBookmark = (b: LegalBookmark) => {
+    const citation = `المادة (${b.articleNumber}) من ${b.lawTitle} رقم (${b.lawNumber}) لسنة ${b.year}م (آخر تحديث: ${b.lastUpdatedDate}): "${b.text}" [المصدر: ${b.source}]`;
+    void navigator.clipboard.writeText(citation);
+    setCopiedBookmarkId(b.id);
+    setTimeout(() => setCopiedBookmarkId(null), 2500);
+  };
+
+  const handleInsertBookmarkToDraft = (b: LegalBookmark) => {
+    const citation = `المادة (${b.articleNumber}) من ${b.lawTitle} رقم (${b.lawNumber}) لسنة ${b.year}م (آخر تحديث: ${b.lastUpdatedDate}): "${b.text}" [المصدر: ${b.source}]`;
+    if (onInsertCitationToEditor) {
+      onInsertCitationToEditor(citation);
+    } else {
+      onNavigate('editor');
+    }
+  };
+
+  const handleRestoreDefaultBookmarks = () => {
+    saveLegalBookmarks(DEFAULT_INITIAL_BOOKMARKS, firm.id);
+    refreshBookmarks();
+  };
+
   const activeCases = cases.filter((c) => c.status !== 'closed' && c.status !== 'archived');
   const activeClients = clients.filter((c) => c.status === 'active');
   const pendingDrafts = drafts.filter((d) => d.status === 'draft');
-  const pendingInvoicesCount = invoices.filter(
-    (inv) => inv.status === 'pending' || inv.status === 'partial'
-  ).length;
   const todayIso = new Date().toISOString().slice(0, 10);
   const upcomingItems = [
     ...appointments
@@ -445,6 +529,325 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         />
       </div>
 
+      {/* Favorite Bookmarked Legal Articles & Texts (الإشارات المرجعية والنصوص القانونية المفضلة) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-lg bg-amber-100 dark:bg-amber-950/80 text-amber-800 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <BookMarked className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  الإشارات المرجعية والنصوص القانونية المفضلة
+                </h2>
+                <span className="font-mono-num text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300">
+                  {bookmarks.length} نصوص
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                وصول فوري للنصوص والمواد القانونية المفضلة مع إمكانية النسخ، الملاحظات الخاصة، أو الإدراج في العرائض
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('library')}
+              className="text-xs font-medium text-amber-800 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-300 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/30 hover:bg-amber-100/60 transition-colors"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>تصفح المكتبة التشريعية كاملة</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Search & Filter Toolbar inside Bookmarks */}
+        {bookmarks.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex-1 min-w-[220px] max-w-md relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute right-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={bookmarkSearch}
+                onChange={(e) => setBookmarkSearch(e.target.value)}
+                placeholder="ابحث برقم المادة، القانون، أو الملحوظة..."
+                className="w-full pr-8 pl-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-hidden"
+              />
+              {bookmarkSearch && (
+                <button
+                  type="button"
+                  onClick={() => setBookmarkSearch('')}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setSelectedLawFilter('all')}
+                className={`px-2.5 py-1 rounded-md transition-colors text-xs font-medium ${
+                  selectedLawFilter === 'all'
+                    ? 'bg-slate-900 dark:bg-amber-700 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                الكل ({bookmarks.length})
+              </button>
+              {uniqueLawsInBookmarks.map((law) => (
+                <button
+                  key={law.id}
+                  type="button"
+                  onClick={() => setSelectedLawFilter(law.id)}
+                  className={`px-2.5 py-1 rounded-md transition-colors text-xs font-medium whitespace-nowrap ${
+                    selectedLawFilter === law.id
+                      ? 'bg-slate-900 dark:bg-amber-700 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {law.title} ({law.count})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Empty State */}
+        {bookmarks.length === 0 ? (
+          <div className="py-10 text-center space-y-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-6">
+            <Bookmark className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                لا توجد إشارات مرجعية أو نصوص قانونية مفضلة محفوظة حالياً
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                يمكنك تمييز أي مادة قانونية من المكتبة التشريعية لتظهر هنا فوراً مع أزرار النسخ والإدراج في العرائض.
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('library')}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-amber-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-amber-600 flex items-center gap-1.5"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>فتح المكتبة التشريعية</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRestoreDefaultBookmarks}
+                className="px-3.5 py-2 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>استعادة النماذج الأساسية (مواعيد الطعن والتعويض)</span>
+              </button>
+            </div>
+          </div>
+        ) : filteredBookmarks.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4">
+            لا توجد مواد تطابق كلمة البحث "{bookmarkSearch}".
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredBookmarks.map((b) => {
+              const isExpanded = Boolean(expandedBookmarkIds[b.id]);
+              const isEditingNote = editingNoteBookmarkId === b.id;
+              const isCopied = copiedBookmarkId === b.id;
+              const isLongText = b.text.length > 170;
+
+              return (
+                <div
+                  key={b.id}
+                  className="bg-slate-50/70 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-700/80 rounded-xl p-4 flex flex-col justify-between transition-all space-y-3 group"
+                >
+                  <div className="space-y-2">
+                    {/* Top Row: Law name, Year, & Remove button */}
+                    <div className="flex items-start justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 dark:text-slate-100 truncate text-xs">
+                          {b.lawTitle}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          قانون رقم ({b.lawNumber}) لسنة <span className="font-mono-num">{b.year}</span>م
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeBookmark(b.id)}
+                        className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 rounded-md transition-colors shrink-0"
+                        title="إزالة من الإشارات المرجعية"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Article Number & Chapter */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                      <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+                        المادة (<span className="font-mono-num">{b.articleNumber}</span>)
+                      </span>
+                      {b.chapter && (
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[150px]">
+                          {b.chapter}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Personal Note Tag/Editor */}
+                    {isEditingNote ? (
+                      <div className="p-2 bg-white dark:bg-slate-900 rounded-lg border border-amber-300 dark:border-amber-700 space-y-2">
+                        <input
+                          type="text"
+                          value={bookmarkNoteText}
+                          onChange={(e) => setBookmarkNoteText(e.target.value)}
+                          placeholder="أدخل ملحوظة مخصصة (مثال: ميعاد استئناف، أركان التعويض)..."
+                          className="w-full px-2 py-1 text-xs bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 rounded border border-slate-200 dark:border-slate-800 focus:outline-hidden"
+                        />
+                        <div className="flex justify-end gap-1.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setEditingNoteBookmarkId(null)}
+                            className="px-2 py-0.5 text-[11px] text-slate-500 hover:text-slate-700"
+                          >
+                            إلغاء
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateBookmarkNote(b.id, bookmarkNoteText);
+                              setEditingNoteBookmarkId(null);
+                            }}
+                            className="px-2.5 py-0.5 text-[11px] font-semibold bg-amber-800 text-white rounded hover:bg-amber-700 flex items-center gap-1"
+                          >
+                            <Save className="w-3 h-3" />
+                            <span>حفظ</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : b.note ? (
+                      <div className="p-2 rounded-lg bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/50 flex items-start justify-between gap-1 text-[11px] text-amber-900 dark:text-amber-300">
+                        <span className="leading-relaxed">
+                          <strong className="font-semibold">ملحوظة:</strong> {b.note}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNoteBookmarkId(b.id);
+                            setBookmarkNoteText(b.note || '');
+                          }}
+                          className="text-amber-800 dark:text-amber-400 hover:text-amber-900 shrink-0 p-0.5"
+                          title="تعديل الملحوظة"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {/* Legal Article Body */}
+                    <div className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed pt-1">
+                      <p className={!isExpanded && isLongText ? 'line-clamp-3' : ''}>
+                        {b.text}
+                      </p>
+                      {isLongText && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedBookmarkIds((prev) => ({ ...prev, [b.id]: !isExpanded }))
+                          }
+                          className="mt-1 text-[11px] text-amber-800 dark:text-amber-400 hover:underline flex items-center gap-0.5"
+                        >
+                          <span>{isExpanded ? 'عرض أقل' : 'عرض النص كاملاً'}</span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Action Buttons Row */}
+                  <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-1.5 text-xs">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onOpenBookmarkInLibrary) {
+                            onOpenBookmarkInLibrary(b);
+                          } else {
+                            onNavigate('library');
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors text-[11px] font-medium"
+                        title="فتح النص في المكتبة التشريعية"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>المكتبة</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleInsertBookmarkToDraft(b)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors text-[11px] font-medium"
+                        title="إدراج السند في محرر العرائض"
+                      >
+                        <FilePenLine className="w-3 h-3" />
+                        <span>للمحرر</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {!b.note && !isEditingNote && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNoteBookmarkId(b.id);
+                            setBookmarkNoteText('');
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          title="إضافة ملحوظة خاصة"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleCopyBookmark(b)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                          isCopied
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300'
+                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="نسخ نص وسند المادة"
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>تم النسخ</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>نسخ</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Latest Cases */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
@@ -579,7 +982,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </div>
 
-      {/* Procedural Reminder & Billing Shortcut */}
+      {/* Procedural Reminder */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
           <CheckSquare className="w-5 h-5 text-amber-800 dark:text-amber-400 shrink-0" />
@@ -588,15 +991,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             وثبّتها مباشرة في التقويم والمفكرة القانونية.
           </span>
         </div>
-        {canManageBilling && (
-          <button
-            type="button"
-            onClick={() => onNavigate('billing')}
-            className="text-xs font-medium text-slate-900 dark:text-slate-100 hover:underline whitespace-nowrap"
-          >
-            الفواتير المستحقة ({pendingInvoicesCount}) ←
-          </button>
-        )}
       </div>
     </div>
   );

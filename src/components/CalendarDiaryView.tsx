@@ -14,12 +14,33 @@ import {
   AlertTriangle,
   Edit3,
   Link2,
+  FileCode,
+  Printer,
+  Filter,
+  RotateCcw,
+  Search,
 } from 'lucide-react';
 import {
+  auth,
   connectGoogleCalendar,
   getGoogleCalendarAccessToken,
   setGoogleCalendarAccessToken,
 } from '../lib/firebase.ts';
+import {
+  SCHEDULE_PRIORITY_LABELS_AR,
+  buildFilteredUpcomingSchedule,
+  extractAvailableCourts,
+  resolveAppointmentPriority,
+  resolveHearingPriority,
+  type SchedulePriorityLevel,
+} from '../lib/caseAnalytics.ts';
+import {
+  buildCalendarDiaryPrintHtml,
+  printOfficialHtmlDocument,
+  resolveFirmLetterhead,
+  type CalendarDiaryExportItem,
+} from '../lib/letterhead.ts';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   createGoogleCalendarEvent,
   deleteGoogleCalendarEvent,
@@ -114,7 +135,14 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
   const perms = ROLE_PERMISSIONS[currentMember.role];
   const todayIso = useMemo(() => formatDateIso(new Date()), []);
 
-  const [viewMode, setViewMode] = useState<'all' | 'my_appointments' | 'diary' | 'deadlines'>('all');
+  const [viewMode, setViewMode] = useState<
+    'all' | 'upcoming' | 'my_appointments' | 'diary' | 'deadlines'
+  >('all');
+  const [priorityFilter, setPriorityFilter] = useState<SchedulePriorityLevel | 'all'>('all');
+  const [courtFilter, setCourtFilter] = useState<string>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'hearing' | 'task' | 'appointment'>('all');
+  const [filterSearchQuery, setFilterSearchQuery] = useState('');
+  const [includePastUpcoming, setIncludePastUpcoming] = useState(false);
   const [cursorMonth, setCursorMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -162,6 +190,16 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
     onConfirm: () => Promise<void>;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [wordPreviewConfig, setWordPreviewConfig] = useState<{
+    key: string;
+    title: string;
+    statusLabel: string;
+    summaryRows: Array<{ label: string; value: string }>;
+    tableColumns: string[];
+    tableRows: string[][];
+    content: string;
+    fileNamePrefix: string;
+  } | null>(null);
 
   const hasGoogleToken = useMemo(() => {
     void calendarTokenVersion;
@@ -249,18 +287,165 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
     return cells;
   }, [cursorMonth]);
 
-  // Filtered appointments based on viewMode
+  const caseCourtMap = useMemo(
+    () => new Map(cases.map((c) => [c.id, (c.court || '').trim()])),
+    [cases]
+  );
+
+  const availableCourts = useMemo(
+    () =>
+      extractAvailableCourts({
+        cases,
+        hearings: caseSchedules.hearings,
+        appointments,
+      }),
+    [appointments, caseSchedules.hearings, cases]
+  );
+
+  const hasActiveFilters =
+    priorityFilter !== 'all' ||
+    courtFilter !== 'all' ||
+    kindFilter !== 'all' ||
+    filterSearchQuery.trim().length > 0;
+
+  const resetScheduleFilters = () => {
+    setPriorityFilter('all');
+    setCourtFilter('all');
+    setKindFilter('all');
+    setFilterSearchQuery('');
+  };
+
+  // Filtered appointments based on viewMode + priority + court + kind + search
   const visibleAppointments = useMemo(() => {
+    const q = filterSearchQuery.trim().toLowerCase();
     return appointments.filter((a) => {
       if (viewMode === 'my_appointments') {
-        return a.assignedToUid === currentMember.uid || (a.isPersonal && a.createdByUid === currentMember.uid);
+        const isMine =
+          a.assignedToUid === currentMember.uid ||
+          (a.isPersonal && a.createdByUid === currentMember.uid);
+        if (!isMine) return false;
       }
       if (viewMode === 'diary') {
-        return a.appointmentType === 'diary_note' || a.appointmentType === 'meeting' || a.appointmentType === 'filing';
+        const isDiary =
+          a.appointmentType === 'diary_note' ||
+          a.appointmentType === 'meeting' ||
+          a.appointmentType === 'filing';
+        if (!isDiary) return false;
+      }
+      if (kindFilter !== 'all' && kindFilter !== 'appointment') return false;
+      if (priorityFilter !== 'all') {
+        const p = resolveAppointmentPriority(a, todayIso);
+        if (p !== priorityFilter) return false;
+      }
+      if (courtFilter !== 'all') {
+        const effectiveCourt = (
+          (a.caseId ? caseCourtMap.get(a.caseId) : '') ||
+          a.location ||
+          ''
+        ).trim();
+        if (effectiveCourt !== courtFilter) return false;
+      }
+      if (q) {
+        const hay = `${a.title} ${a.caseNumber || ''} ${a.caseTitle || ''} ${a.clientName || ''} ${a.location || ''} ${a.notes || ''} ${a.legalBasis || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [appointments, currentMember.uid, viewMode]);
+  }, [
+    appointments,
+    caseCourtMap,
+    courtFilter,
+    currentMember.uid,
+    filterSearchQuery,
+    kindFilter,
+    priorityFilter,
+    todayIso,
+    viewMode,
+  ]);
+
+  const filteredCaseHearings = useMemo(() => {
+    if (viewMode !== 'all' && viewMode !== 'upcoming') return [];
+    if (kindFilter !== 'all' && kindFilter !== 'hearing') return [];
+    const q = filterSearchQuery.trim().toLowerCase();
+    return caseSchedules.hearings.filter((h) => {
+      if (priorityFilter !== 'all') {
+        const p = resolveHearingPriority(h, todayIso);
+        if (p !== priorityFilter) return false;
+      }
+      if (courtFilter !== 'all') {
+        const effectiveCourt = (h.court || caseCourtMap.get(h.caseId) || '').trim();
+        if (effectiveCourt !== courtFilter) return false;
+      }
+      if (q) {
+        const hay = `${h.caseTitle} ${h.caseNumber} ${h.clientName} ${h.court || ''} ${h.notes || ''} ${h.nextAction || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    caseCourtMap,
+    caseSchedules.hearings,
+    courtFilter,
+    filterSearchQuery,
+    kindFilter,
+    priorityFilter,
+    todayIso,
+    viewMode,
+  ]);
+
+  const filteredCaseTasks = useMemo(() => {
+    if (viewMode !== 'all' && viewMode !== 'upcoming') return [];
+    if (kindFilter !== 'all' && kindFilter !== 'task') return [];
+    const q = filterSearchQuery.trim().toLowerCase();
+    return caseSchedules.tasks.filter((t) => {
+      if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
+      if (courtFilter !== 'all') {
+        const effectiveCourt = (caseCourtMap.get(t.caseId) || '').trim();
+        if (effectiveCourt !== courtFilter) return false;
+      }
+      if (q) {
+        const hay = `${t.title} ${t.caseTitle} ${t.caseNumber} ${t.clientName} ${t.assigneeName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    caseCourtMap,
+    caseSchedules.tasks,
+    courtFilter,
+    filterSearchQuery,
+    kindFilter,
+    priorityFilter,
+    viewMode,
+  ]);
+
+  const filteredUpcomingSchedule = useMemo(
+    () =>
+      buildFilteredUpcomingSchedule({
+        cases,
+        hearings: caseSchedules.hearings,
+        tasks: caseSchedules.tasks,
+        appointments,
+        todayYemenIso: todayIso,
+        priorityFilter,
+        courtFilter,
+        kindFilter,
+        searchQuery: filterSearchQuery,
+        includePastAndCompleted: includePastUpcoming,
+      }),
+    [
+      appointments,
+      caseSchedules.hearings,
+      caseSchedules.tasks,
+      cases,
+      courtFilter,
+      filterSearchQuery,
+      includePastUpcoming,
+      kindFilter,
+      priorityFilter,
+      todayIso,
+    ]
+  );
 
   const linkedGoogleEventIds = useMemo(() => {
     return new Set(
@@ -284,12 +469,12 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
       map.set(date, cur);
     };
 
-    if (viewMode === 'all') {
-      for (const h of caseSchedules.hearings) bump(h.hearingDate, 'hearings');
-      for (const t of caseSchedules.tasks) bump(t.dueDate, 'tasks');
+    if (viewMode === 'all' || viewMode === 'upcoming') {
+      for (const h of filteredCaseHearings) bump(h.hearingDate, 'hearings');
+      for (const t of filteredCaseTasks) bump(t.dueDate, 'tasks');
     }
     for (const a of visibleAppointments) bump(a.date, 'appointments');
-    if (viewMode === 'all' || viewMode === 'my_appointments') {
+    if ((viewMode === 'all' || viewMode === 'upcoming' || viewMode === 'my_appointments') && !hasActiveFilters) {
       for (const g of googleEvents) {
         if (!linkedGoogleEventIds.has(g.id)) {
           bump(extractGoogleEventDate(g), 'google');
@@ -297,22 +482,30 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
       }
     }
     return map;
-  }, [caseSchedules.hearings, caseSchedules.tasks, googleEvents, linkedGoogleEventIds, viewMode, visibleAppointments]);
+  }, [
+    filteredCaseHearings,
+    filteredCaseTasks,
+    googleEvents,
+    hasActiveFilters,
+    linkedGoogleEventIds,
+    viewMode,
+    visibleAppointments,
+  ]);
 
   const dayHearings = useMemo(
     () =>
-      viewMode === 'all'
-        ? caseSchedules.hearings.filter((h) => h.hearingDate === selectedDate)
+      viewMode === 'all' || viewMode === 'upcoming'
+        ? filteredCaseHearings.filter((h) => h.hearingDate === selectedDate)
         : [],
-    [caseSchedules.hearings, selectedDate, viewMode]
+    [filteredCaseHearings, selectedDate, viewMode]
   );
 
   const dayTasks = useMemo(
     () =>
-      viewMode === 'all'
-        ? caseSchedules.tasks.filter((t) => t.dueDate === selectedDate)
+      viewMode === 'all' || viewMode === 'upcoming'
+        ? filteredCaseTasks.filter((t) => t.dueDate === selectedDate)
         : [],
-    [caseSchedules.tasks, selectedDate, viewMode]
+    [filteredCaseTasks, selectedDate, viewMode]
   );
 
   const dayAppointments = useMemo(
@@ -322,10 +515,12 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
 
   const dayGoogleEvents = useMemo(
     () =>
-      googleEvents.filter(
-        (g) => extractGoogleEventDate(g) === selectedDate && !linkedGoogleEventIds.has(g.id)
-      ),
-    [googleEvents, linkedGoogleEventIds, selectedDate]
+      hasActiveFilters
+        ? []
+        : googleEvents.filter(
+            (g) => extractGoogleEventDate(g) === selectedDate && !linkedGoogleEventIds.has(g.id)
+          ),
+    [googleEvents, hasActiveFilters, linkedGoogleEventIds, selectedDate]
   );
 
   const deadlineCalc = useMemo(() => {
@@ -777,6 +972,233 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
     }
   };
 
+  const monthPrefix = useMemo(() => {
+    const y = cursorMonth.getFullYear();
+    const m = String(cursorMonth.getMonth() + 1).padStart(2, '0');
+    return `${y}-${m}`;
+  }, [cursorMonth]);
+
+  const collectExportItems = useCallback(
+    (scope: 'day' | 'month' | 'upcoming'): CalendarDiaryExportItem[] => {
+      if (scope === 'upcoming') {
+        return filteredUpcomingSchedule.map((item) => ({
+          date: item.date,
+          time: item.time || '—',
+          categoryLabel: `${
+            item.kind === 'hearing'
+              ? 'جلسة محكمة'
+              : item.kind === 'task'
+              ? 'مهمة / ميعاد'
+              : 'موعد قانوني'
+          } (${SCHEDULE_PRIORITY_LABELS_AR[item.priority]})`,
+          title: item.title,
+          location: item.court,
+          caseOrClient: [item.caseNumber ? `قضية ${item.caseNumber}` : '', item.clientName || '']
+            .filter(Boolean)
+            .join(' · '),
+          notesOrAction: item.actionOrNotes || item.statusLabel,
+        }));
+      }
+
+      const matchesScope = (dateStr?: string) =>
+        Boolean(dateStr) &&
+        (scope === 'day' ? dateStr === selectedDate : dateStr!.startsWith(monthPrefix));
+
+      const items: CalendarDiaryExportItem[] = [];
+
+      if (viewMode === 'all' || viewMode === 'upcoming') {
+        for (const h of filteredCaseHearings) {
+          if (!matchesScope(h.hearingDate)) continue;
+          const prio = SCHEDULE_PRIORITY_LABELS_AR[resolveHearingPriority(h, todayIso)];
+          items.push({
+            date: h.hearingDate,
+            time: 'صباحاً',
+            categoryLabel: `جلسة محكمة (${prio})`,
+            title: h.caseTitle,
+            location: `${h.court || caseCourtMap.get(h.caseId) || 'محكمة'}${h.circuit ? ` (${h.circuit})` : ''}`,
+            caseOrClient: `${h.caseNumber} · ${h.clientName}`,
+            notesOrAction: h.nextAction || h.notes || 'متابعة الجلسة',
+          });
+        }
+        for (const t of filteredCaseTasks) {
+          if (!matchesScope(t.dueDate)) continue;
+          items.push({
+            date: t.dueDate!,
+            time: '—',
+            categoryLabel: `مهمة (${SCHEDULE_PRIORITY_LABELS_AR[t.priority]})`,
+            title: t.title,
+            location: caseCourtMap.get(t.caseId) || (t.assigneeName ? `المكلف: ${t.assigneeName}` : 'المكتب'),
+            caseOrClient: t.caseNumber ? `قضية ${t.caseNumber}` : 'ملف قضية',
+            notesOrAction: t.status === 'completed' ? 'منجزة' : 'قيد المتابعة',
+          });
+        }
+      }
+
+      for (const a of visibleAppointments) {
+        if (!matchesScope(a.date)) continue;
+        const prio = SCHEDULE_PRIORITY_LABELS_AR[resolveAppointmentPriority(a, todayIso)];
+        items.push({
+          date: a.date,
+          time: a.startTime ? `${a.startTime}${a.endTime ? ` - ${a.endTime}` : ''}` : '—',
+          categoryLabel: `${APPOINTMENT_TYPE_LABELS_AR[a.appointmentType] || 'موعد قانوني'} (${prio})`,
+          title: a.title,
+          location: (a.caseId ? caseCourtMap.get(a.caseId) : '') || a.location || '—',
+          caseOrClient: [a.caseNumber ? `قضية ${a.caseNumber}` : '', a.clientName || '']
+            .filter(Boolean)
+            .join(' · '),
+          notesOrAction: [a.legalBasis ? `السند: ${a.legalBasis}` : '', a.notes || '']
+            .filter(Boolean)
+            .join(' — '),
+        });
+      }
+
+      if ((viewMode === 'all' || viewMode === 'my_appointments') && !hasActiveFilters) {
+        for (const g of googleEvents) {
+          if (linkedGoogleEventIds.has(g.id)) continue;
+          const gDate = extractGoogleEventDate(g);
+          if (!matchesScope(gDate)) continue;
+          items.push({
+            date: gDate,
+            time: extractGoogleEventTime(g) || '—',
+            categoryLabel: 'Google Calendar',
+            title: g.summary || 'حدث مجدول',
+            location: g.location || '—',
+            caseOrClient: 'تقويم مرتبط',
+            notesOrAction: g.description ? g.description.slice(0, 140) : '—',
+          });
+        }
+      }
+
+      items.sort((a, b) => {
+        const cmp = a.date.localeCompare(b.date);
+        if (cmp !== 0) return cmp;
+        return a.time.localeCompare(b.time);
+      });
+      return items;
+    },
+    [
+      caseCourtMap,
+      filteredCaseHearings,
+      filteredCaseTasks,
+      filteredUpcomingSchedule,
+      googleEvents,
+      hasActiveFilters,
+      linkedGoogleEventIds,
+      monthPrefix,
+      selectedDate,
+      todayIso,
+      viewMode,
+      visibleAppointments,
+    ]
+  );
+
+  const handleExportDiaryPdf = (scope: 'day' | 'month' | 'upcoming') => {
+    setGoogleError('');
+    const items = collectExportItems(scope);
+    const scopeLabel =
+      scope === 'day'
+        ? `مفكرة يوم ${selectedDate}`
+        : scope === 'upcoming'
+        ? `الجدول المفلتر للجلسات والمهام القادمة`
+        : `جدول شهر ${ARABIC_MONTHS[cursorMonth.getMonth()]} ${cursorMonth.getFullYear()}`;
+    const title =
+      scope === 'day'
+        ? `المفكرة القانونية ليوم (${selectedDate})`
+        : scope === 'upcoming'
+        ? `كشف الجلسات والمهام القادمة المفلتر`
+        : `كشف الجلسات والمواعيد لشهر ${ARABIC_MONTHS[cursorMonth.getMonth()]} ${cursorMonth.getFullYear()}`;
+    const html = buildCalendarDiaryPrintHtml({
+      letterhead: resolveFirmLetterhead(firm),
+      title,
+      scopeLabel,
+      preparedBy: currentMember.displayName || currentMember.email,
+      items,
+    });
+    printOfficialHtmlDocument(html, `${title} - ${firm.name}`);
+  };
+
+  const handleExportDiaryDocx = (scope: 'day' | 'month' | 'upcoming') => {
+    const items = collectExportItems(scope);
+    if (items.length === 0) {
+      setGoogleError('لا توجد جلسات أو مواعيد مطابقة في هذا النطاق لتصديرها إلى Word.');
+      return;
+    }
+    setGoogleError('');
+    setActionMsg('');
+
+    const scopeLabel =
+      scope === 'day'
+        ? `مفكرة يوم ${selectedDate}`
+        : scope === 'upcoming'
+        ? `الجلسات والمهام القادمة (${courtFilter === 'all' ? 'جميع المحاكم' : courtFilter})`
+        : `جدول شهر ${ARABIC_MONTHS[cursorMonth.getMonth()]} ${cursorMonth.getFullYear()}`;
+    const title =
+      scope === 'day'
+        ? `المفكرة القانونية ليوم ${selectedDate}`
+        : scope === 'upcoming'
+        ? `كشف الجلسات والمهام القادمة المفلتر`
+        : `جدول الجلسات والمواعيد — ${ARABIC_MONTHS[cursorMonth.getMonth()]} ${cursorMonth.getFullYear()}`;
+
+    const tableColumns = [
+      'م',
+      'التاريخ',
+      'الوقت',
+      'التصنيف والأهمية',
+      'البيان / الموضوع',
+      'المحكمة / المكان',
+      'القضية / الموكل',
+      'الإجراء / الملاحظات',
+    ];
+    const tableRows = items.map((item, idx) => [
+      String(idx + 1),
+      item.date,
+      item.time || '—',
+      item.categoryLabel,
+      item.title,
+      item.location || '—',
+      item.caseOrClient || '—',
+      item.notesOrAction || '—',
+    ]);
+    const content = items
+      .map(
+        (item, idx) =>
+          `${idx + 1}. [${item.date}${item.time && item.time !== '—' ? ` ${item.time}` : ''}] (${item.categoryLabel}) ${item.title}${item.location !== '—' ? ` — ${item.location}` : ''}${item.caseOrClient ? ` — ${item.caseOrClient}` : ''}`
+      )
+      .join('\n');
+
+    const fileNamePrefix =
+      scope === 'day'
+        ? `مفكرة-${selectedDate}`
+        : scope === 'upcoming'
+        ? `جدول-القادمة-${todayIso}`
+        : `جدول-المفكرة-${monthPrefix}`;
+
+    setWordPreviewConfig({
+      key: `${scope}-${Date.now()}`,
+      title,
+      statusLabel: `${scopeLabel} · إجمالي البنود: ${items.length}`,
+      summaryRows: [
+        { label: 'اسم المكتب', value: firm.name },
+        { label: 'نطاق الجدول', value: scopeLabel },
+        {
+          label: 'تصفية الأهمية',
+          value:
+            priorityFilter === 'all' ? 'كافة المستويات' : SCHEDULE_PRIORITY_LABELS_AR[priorityFilter],
+        },
+        {
+          label: 'تصفية المحكمة',
+          value: courtFilter === 'all' ? 'جميع المحاكم' : courtFilter,
+        },
+        { label: 'عدد المواعيد والجلسات', value: String(items.length) },
+        { label: 'أعدّه', value: currentMember.displayName || currentMember.email },
+      ],
+      tableColumns,
+      tableRows,
+      content: `ملخص تفصيلي للمفكرة:\n${content}`,
+      fileNamePrefix,
+    });
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -831,9 +1253,10 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
       </div>
 
       {/* Segmented Mode Filter */}
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg w-fit border border-slate-200/70 dark:border-slate-700/70">
+      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg w-full sm:w-fit border border-slate-200/70 dark:border-slate-700/70 overflow-x-auto">
         {[
           { id: 'all', label: 'التقويم الموحد' },
+          { id: 'upcoming', label: `القادمة والفلترة (${filteredUpcomingSchedule.length})` },
           { id: 'my_appointments', label: 'مواعيدي القانونية' },
           { id: 'diary', label: 'المفكرة القانونية' },
           { id: 'deadlines', label: 'حاسبة المدد والجدولة' },
@@ -853,6 +1276,118 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
         ))}
       </div>
 
+      {/* Advanced Priority & Court Filters Bar */}
+      {viewMode !== 'deadlines' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
+              <Filter className="w-4 h-4 text-amber-800 dark:text-amber-400" />
+              <span>فلترة متقدمة للجلسات والمهام بحسب درجة الأهمية والمحكمة</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                المطابق الآن:{' '}
+                <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+                  {filteredCaseHearings.length}
+                </strong>{' '}
+                جلسة ·{' '}
+                <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+                  {filteredCaseTasks.length}
+                </strong>{' '}
+                مهمة ·{' '}
+                <strong className="font-mono-num text-slate-900 dark:text-slate-100">
+                  {visibleAppointments.length}
+                </strong>{' '}
+                موعد
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetScheduleFilters}
+                  className="text-amber-800 dark:text-amber-400 hover:underline font-medium flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>إعادة ضبط الفلاتر</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                درجة الأهمية
+              </label>
+              <select
+                value={priorityFilter}
+                onChange={(e) =>
+                  setPriorityFilter(e.target.value as SchedulePriorityLevel | 'all')
+                }
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                <option value="all">جميع درجات الأهمية</option>
+                <option value="urgent">عاجلة (اليوم / خلال 48 ساعة / حرجة)</option>
+                <option value="high">عالية (خلال أسبوع / مواعيد هامة)</option>
+                <option value="medium">متوسطة</option>
+                <option value="low">منخفضة / منجزة</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                المحكمة / الجهة القضائية
+              </label>
+              <select
+                value={courtFilter}
+                onChange={(e) => setCourtFilter(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                <option value="all">جميع المحاكم ({availableCourts.length})</option>
+                {availableCourts.map((cName) => (
+                  <option key={cName} value={cName}>
+                    {cName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                تصنيف البند
+              </label>
+              <select
+                value={kindFilter}
+                onChange={(e) =>
+                  setKindFilter(e.target.value as 'all' | 'hearing' | 'task' | 'appointment')
+                }
+                className="w-full px-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                <option value="all">الكل (جلسات ومهام ومواعيد)</option>
+                <option value="hearing">جلسات المحاكم فقط</option>
+                <option value="task">المهام والمدد فقط</option>
+                <option value="appointment">المواعيد الشخصية والقيود</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">
+                بحث سريع ضمن المواعيد
+              </label>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={filterSearchQuery}
+                  onChange={(e) => setFilterSearchQuery(e.target.value)}
+                  placeholder="رقم القضية، الموكل، المحكمة، الإجراء..."
+                  className="w-full pr-8 pl-3 py-2 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {googleError && (
         <div className="p-3 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 rounded-lg">
           {googleError}
@@ -861,6 +1396,168 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
       {actionMsg && (
         <div className="p-3 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900/60 rounded-lg">
           {actionMsg}
+        </div>
+      )}
+
+      {/* Upcoming Filtered Hearings & Tasks View */}
+      {viewMode === 'upcoming' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                جدول الجلسات والمهام القادمة المفلتر ({filteredUpcomingSchedule.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                مرتبة تصاعدياً حسب أقرب موعد ودرجة الأهمية مع إمكانية التصدير المباشر
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer ml-2">
+                <input
+                  type="checkbox"
+                  checked={includePastUpcoming}
+                  onChange={(e) => setIncludePastUpcoming(e.target.checked)}
+                  className="accent-amber-700"
+                />
+                <span>إظهار المنجزة والسابقة</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => handleExportDiaryDocx('upcoming')}
+                className="px-3 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-lg flex items-center gap-1.5"
+              >
+                <FileCode className="w-3.5 h-3.5" />
+                <span>معاينة وتصدير المفلتر Word</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportDiaryPdf('upcoming')}
+                className="px-3 py-1.5 text-xs font-medium bg-amber-800 hover:bg-amber-900 text-white rounded-lg flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>طباعة / PDF</span>
+              </button>
+            </div>
+          </div>
+
+          {filteredUpcomingSchedule.length === 0 ? (
+            <div className="py-10 text-center space-y-2 text-xs text-slate-500 dark:text-slate-400">
+              <CalendarIcon className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
+              <p>لا توجد جلسات أو مهام قادمة تطابق معايير الفلترة الحالية.</p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetScheduleFilters}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  عرض جميع المواعيد
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredUpcomingSchedule.map((item) => {
+                const prioColor =
+                  item.priority === 'urgent'
+                    ? 'text-red-700 dark:text-red-400'
+                    : item.priority === 'high'
+                    ? 'text-amber-800 dark:text-amber-400'
+                    : item.priority === 'medium'
+                    ? 'text-slate-700 dark:text-slate-300'
+                    : 'text-emerald-700 dark:text-emerald-400';
+                const kindLabel =
+                  item.kind === 'hearing'
+                    ? 'جلسة محكمة'
+                    : item.kind === 'task'
+                    ? 'مهمة / ميعاد'
+                    : 'موعد / قيد';
+                const relativeText =
+                  item.daysDiff === null
+                    ? ''
+                    : item.daysDiff < 0
+                    ? `متأخر منذ ${Math.abs(item.daysDiff)} يوم`
+                    : item.daysDiff === 0
+                    ? 'اليوم'
+                    : item.daysDiff === 1
+                    ? 'غداً'
+                    : `بعد ${item.daysDiff} أيام`;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="font-mono-num font-bold text-slate-900 dark:text-slate-100">
+                          {item.date}
+                          {item.time ? ` (${item.time})` : ''}
+                        </span>
+                        {relativeText && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className={`font-semibold ${prioColor}`}>{relativeText}</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span>{kindLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className={`font-bold ${prioColor}`}>
+                          الأهمية: {SCHEDULE_PRIORITY_LABELS_AR[item.priority]}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.statusLabel}</span>
+                      </div>
+
+                      <p className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                        {item.title}
+                      </p>
+
+                      <p className="text-slate-600 dark:text-slate-400">
+                        المحكمة / الجهة: <strong className="text-slate-800 dark:text-slate-200">{item.court}</strong>
+                        {item.caseNumber ? ` · قضية ${item.caseNumber}` : ''}
+                        {item.clientName ? ` · الموكل: ${item.clientName}` : ''}
+                      </p>
+
+                      {item.actionOrNotes && (
+                        <p className="text-amber-900 dark:text-amber-300">
+                          الإجراء / البيان: {item.actionOrNotes}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(item.date);
+                          const y = Number(item.date.slice(0, 4));
+                          const m = Number(item.date.slice(5, 7)) - 1;
+                          if (Number.isFinite(y) && Number.isFinite(m)) {
+                            setCursorMonth(new Date(y, m, 1));
+                          }
+                          setViewMode('all');
+                        }}
+                        className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        عرض بالتقويم
+                      </button>
+                      {item.caseId && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCase(item.caseId!)}
+                          className="px-3 py-1.5 bg-slate-900 dark:bg-amber-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-amber-600 flex items-center gap-1 transition-colors"
+                        >
+                          <Briefcase className="w-3.5 h-3.5" />
+                          <span>ملف القضية</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1212,12 +1909,30 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Monthly Grid */}
         <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               {ARABIC_MONTHS[cursorMonth.getMonth()]}{' '}
               <span className="font-mono-num">{cursorMonth.getFullYear()}</span>
             </h2>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleExportDiaryDocx('month')}
+                className="px-2.5 py-1 text-[11px] font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-lg flex items-center gap-1"
+                title="معاينة وتصدير جدول الشهر بصيغة Word"
+              >
+                <FileCode className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">الشهر Word</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportDiaryPdf('month')}
+                className="px-2.5 py-1 text-[11px] font-medium bg-amber-800 hover:bg-amber-900 text-white rounded-lg flex items-center gap-1"
+                title="طباعة أو حفظ جدول الشهر PDF"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">الشهر PDF</span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -1257,22 +1972,22 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
           </div>
 
           {/* Weekday Headers */}
-          <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-slate-500 dark:text-slate-400 pb-1 border-b border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-7 gap-1 text-center text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 pb-1 border-b border-slate-100 dark:border-slate-800">
             {ARABIC_WEEKDAYS.map((wd) => (
-              <div key={wd} className="py-1">
+              <div key={wd} className="py-1 truncate">
                 {wd}
               </div>
             ))}
           </div>
 
           {/* Day Cells */}
-          <div className="grid grid-cols-7 gap-1.5">
+          <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
             {monthCells.map((cell, idx) => {
               if (!cell.dateIso || !cell.dayNum) {
                 return (
                   <div
                     key={`empty_${idx}`}
-                    className="h-20 rounded-lg bg-slate-50/40 dark:bg-slate-950/40"
+                    className="min-h-[60px] sm:h-20 rounded-lg bg-slate-50/40 dark:bg-slate-950/40"
                   />
                 );
               }
@@ -1290,7 +2005,7 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
                   key={cell.dateIso}
                   type="button"
                   onClick={() => setSelectedDate(cell.dateIso!)}
-                  className={`h-20 p-2 rounded-lg border text-right flex flex-col justify-between transition-colors ${
+                  className={`min-h-[60px] sm:h-20 p-1 sm:p-2 rounded-lg border text-right flex flex-col justify-between transition-colors ${
                     isSelected
                       ? 'border-slate-900 dark:border-amber-500 bg-amber-50/60 dark:bg-amber-950/35'
                       : isToday
@@ -1342,7 +2057,7 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
 
         {/* Selected Day Agenda & Legal Diary */}
         <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <BookMarked className="w-4 h-4 text-amber-800 dark:text-amber-400" />
@@ -1354,15 +2069,35 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
                 الجلسات، المواعيد النظامية، المفكرة اليومية، وGoogle Calendar
               </p>
             </div>
-            {perms.canManageHearingsAndTasks && (
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => openNewAppointmentForm({ date: selectedDate })}
-                className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap transition-colors"
+                onClick={() => handleExportDiaryDocx('day')}
+                className="px-2.5 py-1.5 text-[11px] font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-lg flex items-center gap-1"
+                title="معاينة وتصدير مفكرة اليوم بصيغة Word"
               >
-                + قيد لهذا اليوم
+                <FileCode className="w-3.5 h-3.5" />
+                <span>Word</span>
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => handleExportDiaryPdf('day')}
+                className="px-2.5 py-1.5 text-[11px] font-medium bg-amber-800 hover:bg-amber-900 text-white rounded-lg flex items-center gap-1"
+                title="طباعة أو تصدير مفكرة اليوم PDF"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+              {perms.canManageHearingsAndTasks && (
+                <button
+                  type="button"
+                  onClick={() => openNewAppointmentForm({ date: selectedDate })}
+                  className="px-3 py-1.5 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap transition-colors"
+                >
+                  + قيد لهذا اليوم
+                </button>
+              )}
+            </div>
           </div>
 
           {dayHearings.length === 0 &&
@@ -1390,7 +2125,15 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
                   <h3 className="text-xs font-semibold text-amber-900 dark:text-amber-300">
                     جلسات المحاكم المرتبطة بالقضايا ({dayHearings.length})
                   </h3>
-                  {dayHearings.map((h) => (
+                  {dayHearings.map((h) => {
+                    const hPrio = resolveHearingPriority(h, todayIso);
+                    const hPrioColor =
+                      hPrio === 'urgent'
+                        ? 'text-red-700 dark:text-red-400'
+                        : hPrio === 'high'
+                        ? 'text-amber-800 dark:text-amber-400'
+                        : 'text-slate-600 dark:text-slate-400';
+                    return (
                     <div
                       key={h.id}
                       className="p-3 border border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/30 rounded-lg text-xs space-y-1.5"
@@ -1404,7 +2147,10 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
                         </span>
                       </div>
                       <p className="text-slate-600 dark:text-slate-400">
-                        {h.court} · الموكل: {h.clientName}
+                        {h.court || caseCourtMap.get(h.caseId) || 'محكمة غير محددة'} · الموكل: {h.clientName} ·{' '}
+                        <span className={`font-semibold ${hPrioColor}`}>
+                          الأهمية: {SCHEDULE_PRIORITY_LABELS_AR[hPrio]}
+                        </span>
                       </p>
                       {h.notes && <p className="text-slate-700 dark:text-slate-300">{h.notes}</p>}
                       {h.nextAction && (
@@ -1431,7 +2177,8 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
                         )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -1461,7 +2208,10 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
                         </span>
                       </div>
                       <p className="text-slate-500 dark:text-slate-400">
-                        {t.caseTitle} · الأولوية: {t.priority}
+                        {t.caseTitle} · {caseCourtMap.get(t.caseId) || 'عام'} · الأولوية:{' '}
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {SCHEDULE_PRIORITY_LABELS_AR[t.priority]}
+                        </span>
                       </p>
                       <button
                         type="button"
@@ -1742,6 +2492,25 @@ export const CalendarDiaryView: React.FC<CalendarDiaryViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {wordPreviewConfig && (
+        <WordDocumentPreviewEditorModal
+          key={wordPreviewConfig.key}
+          isOpen={Boolean(wordPreviewConfig)}
+          onClose={() => setWordPreviewConfig(null)}
+          initialTitle={wordPreviewConfig.title}
+          initialDocType="مفكرة وجدول مواعيد قضائية"
+          initialContent={wordPreviewConfig.content}
+          initialCitations={[]}
+          initialStatus="approved"
+          statusLabel={wordPreviewConfig.statusLabel}
+          initialHideDraftBanner={true}
+          summaryRows={wordPreviewConfig.summaryRows}
+          tableColumns={wordPreviewConfig.tableColumns}
+          tableRows={wordPreviewConfig.tableRows}
+          letterhead={resolveFirmLetterhead(firm)}
+          fileNamePrefix={wordPreviewConfig.fileNamePrefix}
+        />
       )}
     </div>
   );

@@ -23,6 +23,7 @@ import {
   resolveFirmLetterhead,
 } from '../lib/letterhead.ts';
 import { DocumentLetterheadPreview } from './DocumentLetterheadPreview.tsx';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   ROLE_PERMISSIONS,
   type AgentExecutionResponse,
@@ -100,7 +101,6 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
 
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
-  const [exportingDocx, setExportingDocx] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiReviewResult, setAiReviewResult] = useState<AgentExecutionResponse | null>(null);
@@ -165,6 +165,10 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
     return [governingLaw];
   }, [aiReviewResult, governingLaw]);
 
+  const [wordPreviewModalOpen, setWordPreviewModalOpen] = useState(false);
+  const [editedContractContent, setEditedContractContent] = useState<string | null>(null);
+  const effectiveContractText = editedContractContent ?? generatedContractText;
+
   const handleExportOfficialPdf = () => {
     setError('');
     const html = buildLegalDraftPrintHtml({
@@ -173,84 +177,18 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
       title: contractTitle,
       status: 'approved',
       version: 1,
-      content: generatedContractText,
+      content: effectiveContractText,
       citations: contractCitations,
     });
     printOfficialHtmlDocument(html, `${contractTitle} - ${firm.name}`);
   };
 
-  const handleExportWord = async () => {
+  const handleExportWord = () => {
     if (!contractTitle.trim()) {
       setError('يرجى إدخال عنوان العقد قبل التصدير.');
       return;
     }
-    setExportingDocx(true);
-    setError('');
-    setMsg('');
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      const lh = resolveFirmLetterhead(firm);
-      const selectedClient = clients.find((c) => c.id === selectedClientId);
-      const selectedCase = cases.find((cs) => cs.id === selectedCaseId);
-
-      const summaryRows = [
-        { label: 'نوع العقد', value: CATEGORY_LABELS_AR[category] },
-        { label: 'الطرف الأول', value: partyA },
-        { label: 'الطرف الثاني', value: partyB },
-        { label: 'المدينة', value: city },
-        { label: 'تاريخ التحرير', value: dateHijriOrGregorian },
-        { label: 'المقابل المالي', value: considerationAmount },
-        { label: 'مدة العقد', value: durationMonths },
-        ...(selectedClient ? [{ label: 'الموكل المرتبط', value: selectedClient.fullName }] : []),
-        ...(selectedCase
-          ? [{ label: 'القضية المرتبطة', value: `${selectedCase.caseNumber} — ${selectedCase.title}` }]
-          : []),
-      ];
-
-      const resp = await fetch('/api/export/docx', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          title: contractTitle.trim(),
-          docType: 'عقد واتفاقية',
-          firmName: lh.firmName,
-          firmSubtitle: lh.subtitle,
-          footerNote: lh.footerNote,
-          stampText: lh.stampText,
-          logoBase64: lh.logoBase64 || undefined,
-          status: 'draft',
-          statusLabel: `صياغة تعاقدية — ${CATEGORY_LABELS_AR[category]}`,
-          hideDraftBanner: true,
-          summaryRows,
-          version: 1,
-          content: generatedContractText,
-          citations: contractCitations,
-        }),
-      });
-
-      if (!resp.ok) {
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'تعذر تصدير العقد بصيغة Word (.docx).');
-      }
-
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${contractTitle.trim().replace(/\s+/g, '_')}.docx`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      setMsg('تم تصدير العقد بصيغة Word (.docx) بالاتجاه RTL والترويسة الرسمية للمكتب.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'حدث خطأ أثناء تصدير ملف Word (.docx).');
-    } finally {
-      setExportingDocx(false);
-    }
+    setWordPreviewModalOpen(true);
   };
 
   const handleSaveToFirmDrafts = async () => {
@@ -258,7 +196,7 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
       setError('صلاحياتك الحالية لا تسمح بحفظ مسودات قانونية في المكتب.');
       return;
     }
-    if (!contractTitle.trim() || !generatedContractText.trim()) {
+    if (!contractTitle.trim() || !effectiveContractText.trim()) {
       setError('عنوان العقد ونصه مطلوبان للحفظ.');
       return;
     }
@@ -273,7 +211,7 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
           clientId: selectedClientId || undefined,
           docType: 'عقد واتفاقية',
           title: contractTitle.trim(),
-          content: generatedContractText,
+          content: effectiveContractText,
           citations: contractCitations.slice(0, 20),
           version: 1,
           createdByUid: currentMember.uid,
@@ -325,7 +263,7 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
           customLaws,
           trainingInstructions: trainingPayload,
           prompt: `افحص هذا العقد (${CATEGORY_LABELS_AR[category]}) المعنون (${contractTitle}) وفق القانون المدني والتجاري اليمني، وحدد أي ثغرات أو مخاطر تعاقدية واقترح بنود حماية إضافية أو صياغة بديلة متوازنة للطرفين.`,
-          contextText: generatedContractText,
+          contextText: effectiveContractText,
         }),
       });
 
@@ -416,16 +354,11 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
           </button>
           <button
             type="button"
-            disabled={exportingDocx}
             onClick={handleExportWord}
-            className="px-3 py-2 text-xs font-medium bg-blue-700 dark:bg-blue-600 text-white rounded-lg hover:bg-blue-800 disabled:opacity-60 flex items-center gap-1.5 shadow-sm"
+            className="px-3 py-2 text-xs font-medium bg-blue-700 dark:bg-blue-600 text-white rounded-lg hover:bg-blue-800 flex items-center gap-1.5 shadow-sm"
           >
-            {exportingDocx ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <FileCode className="w-3.5 h-3.5" />
-            )}
-            <span>{exportingDocx ? 'جاري التصدير...' : 'تصدير Word (.docx)'}</span>
+            <FileCode className="w-3.5 h-3.5" />
+            <span>معاينة وتصدير Word (.docx)</span>
           </button>
           <button
             type="button"
@@ -455,7 +388,7 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
             onClick={() => {
               onSendToEditor({
                 title: contractTitle,
-                content: generatedContractText,
+                content: effectiveContractText,
                 caseId: selectedCaseId || undefined,
               });
               setMsg('تم إرسال العقد إلى محرر العرائض والمذكرات بنجاح.');
@@ -864,7 +797,7 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
               letterhead={letterhead}
               docType="عقد واتفاقية"
               title={contractTitle}
-              content={generatedContractText}
+              content={effectiveContractText}
               citations={contractCitations}
               showLetterhead={showLetterheadInPreview}
               compact
@@ -887,12 +820,11 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={exportingDocx}
                   onClick={handleExportWord}
-                  className="px-3 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white rounded-lg flex items-center gap-1.5"
+                  className="px-3 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-lg flex items-center gap-1.5"
                 >
                   <FileCode className="w-3.5 h-3.5" />
-                  <span>{exportingDocx ? 'جاري التصدير...' : 'Word (.docx)'}</span>
+                  <span>معاينة وتصدير Word (.docx)</span>
                 </button>
                 <button
                   type="button"
@@ -919,7 +851,7 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
                   letterhead={letterhead}
                   docType="عقد واتفاقية"
                   title={contractTitle}
-                  content={generatedContractText}
+                  content={effectiveContractText}
                   citations={contractCitations}
                   statusBadge={{
                     text: `عقد قانوني مجهز · ${firm.name} (${city})`,
@@ -931,6 +863,36 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {wordPreviewModalOpen && (
+        <WordDocumentPreviewEditorModal
+          key={`${category}-${wordPreviewModalOpen}`}
+          isOpen={wordPreviewModalOpen}
+          onClose={() => setWordPreviewModalOpen(false)}
+          initialTitle={contractTitle}
+          initialDocType="عقد واتفاقية"
+          initialContent={effectiveContractText}
+          initialCitations={contractCitations}
+          initialStatus="approved"
+          statusLabel={`صياغة تعاقدية — ${CATEGORY_LABELS_AR[category]}`}
+          initialHideDraftBanner={true}
+          summaryRows={[
+            { label: 'نوع العقد', value: CATEGORY_LABELS_AR[category] },
+            { label: 'الطرف الأول', value: partyA },
+            { label: 'الطرف الثاني', value: partyB },
+            { label: 'المدينة', value: city },
+            { label: 'تاريخ التحرير', value: dateHijriOrGregorian },
+            { label: 'المقابل المالي', value: considerationAmount },
+            { label: 'مدة العقد', value: durationMonths },
+          ]}
+          letterhead={letterhead}
+          onApplyChanges={({ title: updatedTitle, content: updatedContent }) => {
+            setContractTitle(updatedTitle);
+            setEditedContractContent(updatedContent);
+            setMsg('تم حفظ التعديلات التعاقدية بنجاح.');
+          }}
+        />
       )}
     </div>
   );

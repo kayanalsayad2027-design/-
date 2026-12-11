@@ -565,5 +565,431 @@ export function assessCaseHealth(params: {
   };
 }
 
+export type SchedulePriorityLevel = 'urgent' | 'high' | 'medium' | 'low';
+
+export const SCHEDULE_PRIORITY_LABELS_AR: Record<SchedulePriorityLevel, string> = {
+  urgent: 'عاجلة',
+  high: 'عالية',
+  medium: 'متوسطة',
+  low: 'منخفضة',
+};
+
+const PRIORITY_WEIGHT: Record<SchedulePriorityLevel, number> = {
+  urgent: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+function getYemenTodayIso(): string {
+  return new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+}
+
+export function resolveHearingPriority(
+  hearing: Pick<CaseHearing, 'hearingDate' | 'status'>,
+  todayYemenIso = getYemenTodayIso()
+): SchedulePriorityLevel {
+  if (hearing.status === 'completed') return 'low';
+  const iso = extractIsoDate(hearing.hearingDate);
+  if (!iso) return 'medium';
+  const diff = calendarDaysBetweenIso(iso, todayYemenIso);
+  if (diff === null) return 'medium';
+  if (hearing.status === 'scheduled' && diff <= 2) return 'urgent';
+  if (hearing.status === 'scheduled' && diff <= 7) return 'high';
+  return 'medium';
+}
+
+export function resolveAppointmentPriority(
+  apt: Pick<LegalAppointment, 'appointmentType' | 'date' | 'status'>,
+  todayYemenIso = getYemenTodayIso()
+): SchedulePriorityLevel {
+  if (apt.status === 'completed' || apt.status === 'cancelled') return 'low';
+  const iso = extractIsoDate(apt.date);
+  const diff = iso ? calendarDaysBetweenIso(iso, todayYemenIso) : null;
+  if (apt.appointmentType === 'deadline') {
+    if (diff !== null && diff <= 7) return 'urgent';
+    return 'high';
+  }
+  if (apt.appointmentType === 'hearing') {
+    if (diff !== null && diff <= 2) return 'urgent';
+    if (diff !== null && diff <= 7) return 'high';
+    return 'medium';
+  }
+  if (apt.appointmentType === 'filing') {
+    if (diff !== null && diff <= 2) return 'urgent';
+    return 'high';
+  }
+  if (diff !== null && diff <= 1) return 'high';
+  return 'medium';
+}
+
+export function extractAvailableCourts(params: {
+  cases: LegalCase[];
+  hearings: Array<CaseHearing & { caseId: string }>;
+  appointments: LegalAppointment[];
+}): string[] {
+  const courts = new Set<string>();
+  for (const c of params.cases) {
+    if (c.court && c.court.trim()) courts.add(c.court.trim());
+  }
+  for (const h of params.hearings) {
+    if (h.court && h.court.trim()) courts.add(h.court.trim());
+  }
+  for (const a of params.appointments) {
+    if (a.appointmentType === 'hearing' && a.location && a.location.trim()) {
+      courts.add(a.location.trim());
+    }
+  }
+  return Array.from(courts).sort((a, b) => a.localeCompare(b, 'ar'));
+}
+
+export interface UpcomingScheduleItem {
+  id: string;
+  kind: 'hearing' | 'task' | 'appointment';
+  date: string;
+  time?: string;
+  title: string;
+  caseId?: string;
+  caseNumber?: string;
+  caseTitle?: string;
+  clientName?: string;
+  court: string;
+  priority: SchedulePriorityLevel;
+  statusLabel: string;
+  actionOrNotes?: string;
+  daysDiff: number | null;
+}
+
+export function buildFilteredUpcomingSchedule(params: {
+  cases: LegalCase[];
+  hearings: Array<CaseHearing & { caseNumber: string; caseTitle: string; clientName: string }>;
+  tasks: Array<CaseTask & { caseNumber: string; caseTitle: string; clientName: string }>;
+  appointments: LegalAppointment[];
+  todayYemenIso?: string;
+  priorityFilter?: SchedulePriorityLevel | 'all';
+  courtFilter?: string;
+  kindFilter?: 'all' | 'hearing' | 'task' | 'appointment';
+  searchQuery?: string;
+  includePastAndCompleted?: boolean;
+}): UpcomingScheduleItem[] {
+  const todayIso = params.todayYemenIso || getYemenTodayIso();
+  const priorityFilter = params.priorityFilter || 'all';
+  const courtFilter = (params.courtFilter || 'all').trim();
+  const kindFilter = params.kindFilter || 'all';
+  const q = (params.searchQuery || '').trim().toLowerCase();
+  const caseCourtMap = new Map(params.cases.map((c) => [c.id, c.court?.trim() || '']));
+
+  const items: UpcomingScheduleItem[] = [];
+
+  if (kindFilter === 'all' || kindFilter === 'hearing') {
+    for (const h of params.hearings) {
+      if (!params.includePastAndCompleted && h.status === 'completed') continue;
+      const iso = extractIsoDate(h.hearingDate) || h.hearingDate;
+      const diff = iso ? calendarDaysBetweenIso(iso, todayIso) : null;
+      if (!params.includePastAndCompleted && diff !== null && diff < 0 && h.status !== 'scheduled') {
+        continue;
+      }
+      const court = (h.court || caseCourtMap.get(h.caseId) || 'محكمة غير محددة').trim();
+      const priority = resolveHearingPriority(h, todayIso);
+      items.push({
+        id: `h_${h.id}`,
+        kind: 'hearing',
+        date: iso,
+        title: `جلسة: ${h.caseTitle}`,
+        caseId: h.caseId,
+        caseNumber: h.caseNumber,
+        caseTitle: h.caseTitle,
+        clientName: h.clientName,
+        court,
+        priority,
+        statusLabel:
+          h.status === 'scheduled' ? 'مجدولة' : h.status === 'completed' ? 'منعقدة' : 'مؤجلة',
+        actionOrNotes: h.nextAction || h.notes,
+        daysDiff: diff,
+      });
+    }
+  }
+
+  if (kindFilter === 'all' || kindFilter === 'task') {
+    for (const t of params.tasks) {
+      if (!params.includePastAndCompleted && t.status === 'completed') continue;
+      const iso = extractIsoDate(t.dueDate) || t.dueDate || todayIso;
+      const diff = t.dueDate ? calendarDaysBetweenIso(iso, todayIso) : null;
+      const court = (caseCourtMap.get(t.caseId) || 'غير مرتبط بمحكمة').trim();
+      items.push({
+        id: `t_${t.id}`,
+        kind: 'task',
+        date: iso,
+        title: t.title,
+        caseId: t.caseId,
+        caseNumber: t.caseNumber,
+        caseTitle: t.caseTitle,
+        clientName: t.clientName,
+        court,
+        priority: t.priority,
+        statusLabel:
+          t.status === 'completed'
+            ? 'مكتملة'
+            : t.status === 'in_progress'
+            ? 'قيد التنفيذ'
+            : 'معلقة',
+        actionOrNotes: t.assigneeName ? `المكلف: ${t.assigneeName}` : undefined,
+        daysDiff: diff,
+      });
+    }
+  }
+
+  if (kindFilter === 'all' || kindFilter === 'appointment') {
+    for (const a of params.appointments) {
+      if (!params.includePastAndCompleted && (a.status === 'completed' || a.status === 'cancelled')) {
+        continue;
+      }
+      const iso = extractIsoDate(a.date) || a.date;
+      const diff = iso ? calendarDaysBetweenIso(iso, todayIso) : null;
+      if (!params.includePastAndCompleted && diff !== null && diff < 0) continue;
+      const court = (
+        (a.caseId ? caseCourtMap.get(a.caseId) : '') ||
+        a.location ||
+        'المكتب / غير محدد'
+      ).trim();
+      const priority = resolveAppointmentPriority(a, todayIso);
+      items.push({
+        id: `a_${a.id}`,
+        kind: 'appointment',
+        date: iso,
+        time: a.startTime,
+        title: a.title,
+        caseId: a.caseId,
+        caseNumber: a.caseNumber,
+        caseTitle: a.caseTitle,
+        clientName: a.clientName,
+        court,
+        priority,
+        statusLabel:
+          a.status === 'completed' ? 'منجز' : a.status === 'cancelled' ? 'ملغى' : 'مجدول',
+        actionOrNotes: a.legalBasis || a.notes,
+        daysDiff: diff,
+      });
+    }
+  }
+
+  const filtered = items.filter((item) => {
+    if (priorityFilter !== 'all' && item.priority !== priorityFilter) return false;
+    if (courtFilter !== 'all' && item.court !== courtFilter) return false;
+    if (!q) return true;
+    return (
+      item.title.toLowerCase().includes(q) ||
+      item.court.toLowerCase().includes(q) ||
+      (item.caseNumber || '').toLowerCase().includes(q) ||
+      (item.caseTitle || '').toLowerCase().includes(q) ||
+      (item.clientName || '').toLowerCase().includes(q) ||
+      (item.actionOrNotes || '').toLowerCase().includes(q)
+    );
+  });
+
+  filtered.sort((a, b) => {
+    const dateCmp = a.date.localeCompare(b.date);
+    if (dateCmp !== 0) return dateCmp;
+    return PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
+  });
+
+  return filtered;
+}
+
+export interface Critical24hAlertItem {
+  id: string;
+  kind: 'hearing' | 'task' | 'deadline';
+  kindLabelAr: string;
+  title: string;
+  date: string;
+  time: string;
+  court: string;
+  circuit?: string;
+  caseId?: string;
+  caseNumber?: string;
+  clientName?: string;
+  assigneeName?: string;
+  notes?: string;
+  priority: 'urgent' | 'high';
+  timestampMs: number;
+  hoursRemaining: number;
+  minutesRemaining: number;
+  isOverdue: boolean;
+  countdownLabel: string;
+}
+
+function formatCritical24hCountdown(minutesRemaining: number, isOverdue: boolean): string {
+  if (isOverdue) {
+    return 'متأخر عن الموعد · يتطلب إجراءً فورياً';
+  }
+  if (minutesRemaining <= 5) {
+    return 'حرج · الموعد الآن';
+  }
+  if (minutesRemaining < 60) {
+    return `حرج · متبقي ${minutesRemaining} دقيقة`;
+  }
+  const hours = Math.round(minutesRemaining / 60);
+  if (hours <= 1) {
+    return 'حرج · متبقي ساعة واحدة';
+  }
+  if (hours === 2) {
+    return 'حرج · متبقي ساعتان';
+  }
+  return `حرج · متبقي ${hours} ساعة`;
+}
+
+export function getCritical24HourAlerts(params: {
+  hearings: Array<CaseHearing & { caseNumber?: string; caseTitle?: string; clientName?: string }>;
+  tasks: Array<CaseTask & { caseNumber?: string; caseTitle?: string; clientName?: string }>;
+  appointments?: LegalAppointment[];
+  cases?: LegalCase[];
+  nowMs?: number;
+}): Critical24hAlertItem[] {
+  const { hearings, tasks, appointments = [], cases = [], nowMs = Date.now() } = params;
+  const caseMap = new Map(cases.map((c) => [c.id, c]));
+  const maxAheadMs = nowMs + 24 * 3600_000;
+  const minHearingOverdueMs = nowMs - 4 * 3600_000;
+  const minTaskOverdueMs = nowMs - 72 * 3600_000;
+
+  const items: Critical24hAlertItem[] = [];
+
+  for (const h of hearings) {
+    if (h.status !== 'scheduled') continue;
+    const rawTimeMatch = h.hearingDate.match(/T(\d{2}:\d{2})/);
+    const time = rawTimeMatch ? rawTimeMatch[1] : '09:00';
+    const tsMs = parseYemenTimestampMs(h.hearingDate, time);
+    if (tsMs === null || tsMs < minHearingOverdueMs || tsMs > maxAheadMs) continue;
+
+    const linkedCase = caseMap.get(h.caseId);
+    const cleanDate = extractIsoDate(h.hearingDate) || h.hearingDate;
+    const diffMs = tsMs - nowMs;
+    const isOverdue = diffMs < 0;
+    const minutesRemaining = Math.max(0, Math.round(diffMs / 60_000));
+    const hoursRemaining = Math.max(0, Math.round(diffMs / 3600_000));
+
+    items.push({
+      id: `crit_hr_${h.id}`,
+      kind: 'hearing',
+      kindLabelAr: 'جلسة محكمة حرجة',
+      title: h.caseTitle || linkedCase?.title ? `جلسة: ${h.caseTitle || linkedCase?.title}` : 'جلسة قضائية',
+      date: cleanDate,
+      time,
+      court: h.court || linkedCase?.court || 'المحكمة المختصة',
+      circuit: h.circuit || linkedCase?.circuit,
+      caseId: h.caseId,
+      caseNumber: h.caseNumber || linkedCase?.caseNumber,
+      clientName: h.clientName || linkedCase?.clientName,
+      notes: h.nextAction || h.notes,
+      priority: 'urgent',
+      timestampMs: tsMs,
+      hoursRemaining,
+      minutesRemaining,
+      isOverdue,
+      countdownLabel: formatCritical24hCountdown(minutesRemaining, isOverdue),
+    });
+  }
+
+  for (const t of tasks) {
+    if (t.status === 'completed') continue;
+    if (!t.dueDate) continue;
+
+    const rawTimeMatch = t.dueDate.match(/T(\d{2}:\d{2})/);
+    const time = rawTimeMatch ? rawTimeMatch[1] : '17:00';
+    const tsMs = parseYemenTimestampMs(t.dueDate, time);
+    if (tsMs === null || tsMs > maxAheadMs) continue;
+
+    const isHighOrUrgent = t.priority === 'urgent' || t.priority === 'high';
+    if (!isHighOrUrgent) continue;
+    if (tsMs < minTaskOverdueMs) continue;
+
+    const linkedCase = caseMap.get(t.caseId);
+    const cleanDate = extractIsoDate(t.dueDate) || t.dueDate;
+    const diffMs = tsMs - nowMs;
+    const isOverdue = diffMs < 0;
+    const minutesRemaining = Math.max(0, Math.round(diffMs / 60_000));
+    const hoursRemaining = Math.max(0, Math.round(diffMs / 3600_000));
+
+    items.push({
+      id: `crit_tsk_${t.id}`,
+      kind: 'task',
+      kindLabelAr: t.priority === 'urgent' ? 'مهمة عاجلة' : 'مهمة عالية الأهمية',
+      title: t.title,
+      date: cleanDate,
+      time,
+      court: linkedCase?.court || 'متابعة ملف القضية',
+      circuit: linkedCase?.circuit,
+      caseId: t.caseId,
+      caseNumber: t.caseNumber || linkedCase?.caseNumber,
+      clientName: t.clientName || linkedCase?.clientName,
+      assigneeName: t.assigneeName,
+      notes: linkedCase?.requiredLawyerAction,
+      priority: t.priority === 'urgent' || isOverdue || hoursRemaining <= 6 ? 'urgent' : 'high',
+      timestampMs: tsMs,
+      hoursRemaining,
+      minutesRemaining,
+      isOverdue,
+      countdownLabel: formatCritical24hCountdown(minutesRemaining, isOverdue),
+    });
+  }
+
+  for (const apt of appointments) {
+    if (apt.status !== 'scheduled') continue;
+    if (
+      apt.appointmentType !== 'hearing' &&
+      apt.appointmentType !== 'deadline' &&
+      apt.appointmentType !== 'filing'
+    ) {
+      continue;
+    }
+
+    const time = apt.startTime && /^\d{2}:\d{2}$/.test(apt.startTime) ? apt.startTime : '09:00';
+    const tsMs = parseYemenTimestampMs(apt.date, time);
+    if (tsMs === null || tsMs < minHearingOverdueMs || tsMs > maxAheadMs) continue;
+
+    const linkedCase = apt.caseId ? caseMap.get(apt.caseId) : undefined;
+    const cleanDate = extractIsoDate(apt.date) || apt.date;
+    const diffMs = tsMs - nowMs;
+    const isOverdue = diffMs < 0;
+    const minutesRemaining = Math.max(0, Math.round(diffMs / 60_000));
+    const hoursRemaining = Math.max(0, Math.round(diffMs / 3600_000));
+    const isDeadlineOrFiling = apt.appointmentType === 'deadline' || apt.appointmentType === 'filing';
+
+    items.push({
+      id: `crit_apt_${apt.id}`,
+      kind: isDeadlineOrFiling ? 'deadline' : 'hearing',
+      kindLabelAr:
+        apt.appointmentType === 'deadline'
+          ? 'مهلة قانونية حرجة'
+          : apt.appointmentType === 'filing'
+          ? 'موعد إيداع عاجل'
+          : 'جلسة محكمة حرجة',
+      title: apt.title,
+      date: cleanDate,
+      time,
+      court: apt.location || linkedCase?.court || 'المحكمة المختصة',
+      circuit: linkedCase?.circuit,
+      caseId: apt.caseId,
+      caseNumber: apt.caseNumber || linkedCase?.caseNumber,
+      clientName: apt.clientName || linkedCase?.clientName,
+      assigneeName: apt.assignedToName,
+      notes: apt.legalBasis || apt.notes,
+      priority: 'urgent',
+      timestampMs: tsMs,
+      hoursRemaining,
+      minutesRemaining,
+      isOverdue,
+      countdownLabel: formatCritical24hCountdown(minutesRemaining, isOverdue),
+    });
+  }
+
+  return items.sort((a, b) => {
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    if (a.priority !== b.priority) return a.priority === 'urgent' ? -1 : 1;
+    return a.timestampMs - b.timestampMs;
+  });
+}
+
+
+
 
 

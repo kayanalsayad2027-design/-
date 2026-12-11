@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -12,7 +13,11 @@ import {
   distillAgentTrainingMaterial,
   type AgentTrainingPromptInput,
 } from './server/agentTraining.ts';
-import { extractCaseDocumentContent } from './server/documentExtractor.ts';
+import {
+  classifyCaseDocumentWithAi,
+  extractCaseDocumentContent,
+  renderDocxToPreviewHtml,
+} from './server/documentExtractor.ts';
 import { generateLegalDocxBuffer } from './server/exportDocx.ts';
 import { runHybridLegalSearch } from './server/hybridSearch.ts';
 import {
@@ -264,6 +269,10 @@ async function startServer() {
           fileBase64?: string;
           fileMimeType?: string;
           fileName?: string;
+          autoClassify?: boolean;
+          title?: string;
+          caseType?: string;
+          court?: string;
         };
 
         if (!body.fileBase64 || typeof body.fileBase64 !== 'string' || !body.fileName) {
@@ -275,6 +284,10 @@ async function startServer() {
           fileBase64: body.fileBase64,
           fileMimeType: typeof body.fileMimeType === 'string' ? body.fileMimeType : undefined,
           fileName: String(body.fileName).slice(0, 250),
+          autoClassify: body.autoClassify !== false,
+          title: typeof body.title === 'string' ? body.title.slice(0, 200) : undefined,
+          caseType: typeof body.caseType === 'string' ? body.caseType.slice(0, 80) : undefined,
+          court: typeof body.court === 'string' ? body.court.slice(0, 150) : undefined,
         });
 
         res.json(result);
@@ -282,6 +295,74 @@ async function startServer() {
         console.error('Case document extraction error:', err);
         const message =
           err instanceof Error ? err.message : 'تعذر قراءة أو استخراج النص من المستند المرفق.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Word (.docx) Supplement Visual Preview Endpoint
+  app.post(
+    '/api/cases/preview-docx',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const body = req.body as {
+          fileBase64?: string;
+          fileName?: string;
+        };
+
+        if (!body.fileBase64 || typeof body.fileBase64 !== 'string') {
+          res.status(400).json({ error: 'بيانات ملف Word غير صالحة.' });
+          return;
+        }
+
+        const html = await renderDocxToPreviewHtml(body.fileBase64, body.fileName);
+        res.json({ html });
+      } catch (err: unknown) {
+        console.error('Word preview error:', err);
+        const message =
+          err instanceof Error ? err.message : 'تعذر تجهيز المعاينة البصرية لملف Word.';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Case Document AI Classification & Legal Entity Extraction
+  app.post(
+    '/api/cases/classify-document',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const body = req.body as {
+          text?: string;
+          title?: string;
+          fileName?: string;
+          caseType?: string;
+          court?: string;
+        };
+
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        const title = typeof body.title === 'string' ? body.title.trim() : '';
+        const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+
+        if (!text && !title && !fileName) {
+          res.status(400).json({ error: 'يرجى إدخال نص المستند أو عنوانه للتصنيف الآلي.' });
+          return;
+        }
+
+        const classification = await classifyCaseDocumentWithAi({
+          text,
+          title,
+          fileName,
+          caseType: typeof body.caseType === 'string' ? body.caseType.slice(0, 80) : undefined,
+          court: typeof body.court === 'string' ? body.court.slice(0, 150) : undefined,
+        });
+
+        res.json({ classification });
+      } catch (err: unknown) {
+        console.error('Case document classification error:', err);
+        const message =
+          err instanceof Error ? err.message : 'تعذر تصنيف المستند بالذكاء الاصطناعي حالياً.';
         res.status(500).json({ error: message });
       }
     }
@@ -420,9 +501,14 @@ async function startServer() {
     }
   );
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -434,7 +520,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Yemeni Legal Assistant server running on port ${PORT}`);
   });
 }

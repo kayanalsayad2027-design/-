@@ -1,13 +1,10 @@
 import {
   CASE_STATUS_LABELS_AR,
-  INVOICE_STATUS_LABELS_AR,
   type CaseDocument,
   type CaseHearing,
   type CaseTask,
-  type ClientRecord,
   type Firm,
   type LegalCase,
-  type LegalInvoice,
   type TimelineEvent,
 } from '../types/legal.ts';
 import type { CaseHealthAssessment } from './caseAnalytics.ts';
@@ -144,36 +141,27 @@ export function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function printOfficialHtmlDocument(bodyInnerHtml: string, docTitle: string): void {
-  if (typeof document === 'undefined') return;
-  const existingFrame = document.getElementById('yla-official-print-frame');
-  if (existingFrame) existingFrame.remove();
-
-  const iframe = document.createElement('iframe');
-  iframe.id = 'yla-official-print-frame';
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  document.body.appendChild(iframe);
-
-  const iframeDoc = iframe.contentWindow?.document;
-  if (!iframeDoc) {
-    iframe.remove();
-    return;
-  }
-
-  iframeDoc.open();
-  iframeDoc.write(`<!doctype html>
+export function wrapOfficialA4HtmlDocument(bodyInnerHtml: string, docTitle: string): string {
+  return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(docTitle)}</title>
 <style>
   @page { size: A4; margin: 16mm 18mm 18mm 18mm; }
-  body { font-family: 'Cairo', 'Tajawal', 'Arial', sans-serif; color: #0f172a; line-height: 1.7; font-size: 13.5px; margin: 0; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Cairo', 'Tajawal', 'Arial', sans-serif;
+    color: #0f172a;
+    background: #ffffff;
+    line-height: 1.75;
+    font-size: 13.5px;
+    margin: 0;
+    padding: 18mm 16mm;
+  }
+  @media print {
+    body { padding: 0; }
+  }
   .header { border-bottom: 2px solid #b45309; padding-bottom: 10px; margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .header-main { flex: 1; text-align: center; }
   .firm-name { font-size: 19px; font-weight: 800; color: #b45309; }
@@ -197,7 +185,32 @@ export function printOfficialHtmlDocument(bodyInnerHtml: string, docTitle: strin
 <body>
 ${bodyInnerHtml}
 </body>
-</html>`);
+</html>`;
+}
+
+export function printOfficialHtmlDocument(bodyInnerHtml: string, docTitle: string): void {
+  if (typeof document === 'undefined') return;
+  const existingFrame = document.getElementById('yla-official-print-frame');
+  if (existingFrame) existingFrame.remove();
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'yla-official-print-frame';
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const iframeDoc = iframe.contentWindow?.document;
+  if (!iframeDoc) {
+    iframe.remove();
+    return;
+  }
+
+  iframeDoc.open();
+  iframeDoc.write(wrapOfficialA4HtmlDocument(bodyInnerHtml, docTitle));
   iframeDoc.close();
 
   setTimeout(() => {
@@ -207,7 +220,23 @@ ${bodyInnerHtml}
   }, 260);
 }
 
-function renderLetterheadHeaderHtml(letterhead: FirmLetterheadConfig): string {
+export function estimateA4PageCount(params: {
+  content?: string;
+  summaryRowsCount?: number;
+  tableRowsCount?: number;
+  citationsCount?: number;
+}): number {
+  const clean = (params.content || '').trim();
+  const lineCount = clean ? clean.split(/\r?\n/).reduce((acc, line) => acc + Math.max(1, Math.ceil(line.length / 72)), 0) : 0;
+  const extraUnits =
+    (params.summaryRowsCount || 0) * 1.4 +
+    (params.tableRowsCount || 0) * 1.5 +
+    (params.citationsCount || 0) * 1.2;
+  const totalLines = lineCount + extraUnits;
+  return Math.max(1, Math.ceil(totalLines / 34));
+}
+
+export function renderLetterheadHeaderHtml(letterhead: FirmLetterheadConfig): string {
   const safeLogo = normalizeLogoDataUrlString(letterhead.logoBase64);
   return `
     <div class="header">
@@ -221,13 +250,83 @@ function renderLetterheadHeaderHtml(letterhead: FirmLetterheadConfig): string {
   `;
 }
 
-function renderLetterheadFooterHtml(letterhead: FirmLetterheadConfig): string {
+export function renderLetterheadFooterHtml(letterhead: FirmLetterheadConfig): string {
   return `
     <div class="footer-sign">
       <div>التاريخ: ${escapeHtml(new Date().toLocaleDateString('ar-YE'))}</div>
       <div class="stamp-box">${escapeHtml(letterhead.stampText)}</div>
     </div>
     <div class="footer-note">${escapeHtml(letterhead.footerNote)}</div>
+  `;
+}
+
+export function buildDocumentA4BodyHtml(params: {
+  letterhead: FirmLetterheadConfig;
+  docType: string;
+  title: string;
+  status?: 'draft' | 'approved';
+  statusLabel?: string;
+  hideDraftBanner?: boolean;
+  version?: number;
+  summaryRows?: Array<{ label: string; value: string }>;
+  tableColumns?: string[];
+  tableRows?: string[][];
+  content: string;
+  citations?: string[];
+  showLetterhead?: boolean;
+}): string {
+  const showLh = params.showLetterhead !== false;
+  const statusVal = params.status === 'approved' ? 'approved' : 'draft';
+  const badgeClass = statusVal === 'approved' ? 'badge-ok' : 'badge-warn';
+  const verSuffix = typeof params.version === 'number' ? ` · الإصدار رقم ${params.version}` : '';
+  const badgeText =
+    params.statusLabel ||
+    (statusVal === 'approved'
+      ? `مستند قانوني معتمد ورسمي${verSuffix}`
+      : `مسودة استرشادية خاضعة للمراجعة والاعتماد${verSuffix}`);
+
+  const summaryHtml =
+    params.summaryRows && params.summaryRows.length > 0
+      ? `<table><tbody>${params.summaryRows
+          .map(
+            (r) =>
+              `<tr><th style="width:32%">${escapeHtml(r.label)}</th><td>${escapeHtml(r.value || '—')}</td></tr>`
+          )
+          .join('')}</tbody></table>`
+      : '';
+
+  const tableHtml =
+    params.tableColumns &&
+    params.tableColumns.length > 0 &&
+    params.tableRows &&
+    params.tableRows.length > 0
+      ? `<table><thead><tr>${params.tableColumns
+          .map((col) => `<th>${escapeHtml(col)}</th>`)
+          .join('')}</tr></thead><tbody>${params.tableRows
+          .map(
+            (row) =>
+              `<tr>${row.map((cell) => `<td>${escapeHtml(cell || '—')}</td>`).join('')}</tr>`
+          )
+          .join('')}</tbody></table>`
+      : '';
+
+  const citations = params.citations || [];
+  const citationsHtml =
+    citations.length > 0
+      ? `<div class="citations"><strong>الأسانيد والمراجع القانونية المعتمدة:</strong><ul>${citations
+          .map((c) => `<li>${escapeHtml(c)}</li>`)
+          .join('')}</ul></div>`
+      : '';
+
+  return `
+    ${showLh ? renderLetterheadHeaderHtml(params.letterhead) : ''}
+    ${!params.hideDraftBanner ? `<div class="badge-line ${badgeClass}">${escapeHtml(badgeText)}</div>` : ''}
+    <h1>${escapeHtml(params.docType)} — ${escapeHtml(params.title)}</h1>
+    ${summaryHtml}
+    ${tableHtml}
+    <div class="body-text">${escapeHtml(params.content)}</div>
+    ${citationsHtml}
+    ${showLh ? renderLetterheadFooterHtml(params.letterhead) : ''}
   `;
 }
 
@@ -258,104 +357,6 @@ export function buildLegalDraftPrintHtml(params: {
             .join('')}</ul></div>`
         : ''
     }
-    ${renderLetterheadFooterHtml(params.letterhead)}
-  `;
-}
-
-export function buildInvoicePrintHtml(params: {
-  letterhead: FirmLetterheadConfig;
-  invoice: LegalInvoice;
-}): string {
-  const { invoice } = params;
-  const remaining = Math.max(0, invoice.amount - invoice.paidAmount);
-  const statusLabel = INVOICE_STATUS_LABELS_AR[invoice.status] || invoice.status;
-  return `
-    ${renderLetterheadHeaderHtml(params.letterhead)}
-    <div class="badge-line ${invoice.status === 'paid' ? 'badge-ok' : 'badge-warn'}">
-      فاتورة / سند أتعاب رسمي · الحالة: ${escapeHtml(statusLabel)}
-    </div>
-    <h1>إشعار أتعاب وسند قيد مالي رقم (${escapeHtml(invoice.invoiceNumber)})</h1>
-    <table>
-      <tbody>
-        <tr><th style="width:28%">اسم الموكل</th><td>${escapeHtml(invoice.clientName)}</td></tr>
-        <tr><th>القضية المرتبطة</th><td>${escapeHtml(invoice.caseTitle || 'استشارة / خدمات قانونية عامة')}</td></tr>
-        <tr><th>البيان والوصف</th><td>${escapeHtml(invoice.description)}</td></tr>
-        <tr><th>تاريخ الاستحقاق</th><td>${escapeHtml(invoice.dueDate)}</td></tr>
-        <tr><th>إجمالي المبلغ</th><td><strong>${escapeHtml(invoice.amount.toLocaleString('en-US'))} ${escapeHtml(invoice.currency)}</strong></td></tr>
-        <tr><th>المبلغ المسدد</th><td style="color:#15803d"><strong>${escapeHtml(invoice.paidAmount.toLocaleString('en-US'))} ${escapeHtml(invoice.currency)}</strong></td></tr>
-        <tr><th>المتبقي المستحق</th><td style="color:#b45309"><strong>${escapeHtml(remaining.toLocaleString('en-US'))} ${escapeHtml(invoice.currency)}</strong></td></tr>
-      </tbody>
-    </table>
-    ${renderLetterheadFooterHtml(params.letterhead)}
-  `;
-}
-
-export function buildClientStatementPrintHtml(params: {
-  letterhead: FirmLetterheadConfig;
-  client: ClientRecord;
-  invoices: LegalInvoice[];
-}): string {
-  const { client, invoices } = params;
-  const totalsByCurrency: Record<string, { total: number; paid: number; remaining: number }> = {};
-  for (const inv of invoices) {
-    if (inv.status === 'cancelled') continue;
-    if (!totalsByCurrency[inv.currency]) {
-      totalsByCurrency[inv.currency] = { total: 0, paid: 0, remaining: 0 };
-    }
-    totalsByCurrency[inv.currency].total += inv.amount;
-    totalsByCurrency[inv.currency].paid += inv.paidAmount;
-    totalsByCurrency[inv.currency].remaining += Math.max(0, inv.amount - inv.paidAmount);
-  }
-
-  const rowsHtml = invoices
-    .map((inv) => {
-      const rem = Math.max(0, inv.amount - inv.paidAmount);
-      return `<tr>
-        <td>${escapeHtml(inv.invoiceNumber)}</td>
-        <td>${escapeHtml(inv.description)}</td>
-        <td>${escapeHtml(inv.dueDate)}</td>
-        <td>${escapeHtml(inv.amount.toLocaleString('en-US'))} ${escapeHtml(inv.currency)}</td>
-        <td>${escapeHtml(inv.paidAmount.toLocaleString('en-US'))} ${escapeHtml(inv.currency)}</td>
-        <td>${escapeHtml(rem.toLocaleString('en-US'))} ${escapeHtml(inv.currency)}</td>
-        <td>${escapeHtml(INVOICE_STATUS_LABELS_AR[inv.status] || inv.status)}</td>
-      </tr>`;
-    })
-    .join('');
-
-  const summaryRows = Object.entries(totalsByCurrency)
-    .map(
-      ([cur, val]) => `<tr>
-        <td><strong>${escapeHtml(cur)}</strong></td>
-        <td>${escapeHtml(val.total.toLocaleString('en-US'))} ${escapeHtml(cur)}</td>
-        <td style="color:#15803d">${escapeHtml(val.paid.toLocaleString('en-US'))} ${escapeHtml(cur)}</td>
-        <td style="color:#b45309"><strong>${escapeHtml(val.remaining.toLocaleString('en-US'))} ${escapeHtml(cur)}</strong></td>
-      </tr>`
-    )
-    .join('');
-
-  return `
-    ${renderLetterheadHeaderHtml(params.letterhead)}
-    <h1>كشف حساب موكل مفصل</h1>
-    <table>
-      <tbody>
-        <tr><th style="width:24%">اسم الموكل</th><td>${escapeHtml(client.fullName)}</td><th style="width:20%">رقم الملف</th><td>${escapeHtml(client.clientNumber)}</td></tr>
-        <tr><th>رقم الهاتف</th><td>${escapeHtml(client.phone || '—')}</td><th>العنوان</th><td>${escapeHtml(client.address || '—')}</td></tr>
-      </tbody>
-    </table>
-    <h2>تفاصيل الفواتير والدفعات (${invoices.length})</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>رقم الفاتورة</th><th>البيان</th><th>الاستحقاق</th><th>الإجمالي</th><th>المسدد</th><th>المتبقي</th><th>الحالة</th>
-        </tr>
-      </thead>
-      <tbody>${rowsHtml || '<tr><td colspan="7">لا توجد فواتير مسجلة</td></tr>'}</tbody>
-    </table>
-    <h2>ملخص الأرصدة حسب العملة</h2>
-    <table>
-      <thead><tr><th>العملة</th><th>إجمالي المطالبة</th><th>إجمالي المسدد</th><th>الرصيد المتبقي</th></tr></thead>
-      <tbody>${summaryRows || '<tr><td colspan="4">—</td></tr>'}</tbody>
-    </table>
     ${renderLetterheadFooterHtml(params.letterhead)}
   `;
 }
@@ -466,18 +467,6 @@ export function buildCaseDossierPrintHtml(params: {
   `;
 }
 
-export function buildInvoiceReminderMessage(params: {
-  firmName: string;
-  invoice: LegalInvoice;
-}): string {
-  const remaining = Math.max(0, params.invoice.amount - params.invoice.paidAmount);
-  return `الأخ/الأخت الفاضل ${params.invoice.clientName} المحترم،
-تحية طيبة من ${params.firmName}.
-نود تذكيركم بلطف بمستحقات فاتورة الأتعاب رقم (${params.invoice.invoiceNumber}) الخاصة بـ: ${params.invoice.description}،
-حيث يبلغ الرصيد المتبقي (${remaining.toLocaleString('en-US')} ${params.invoice.currency}) بتاريخ استحقاق ${params.invoice.dueDate}.
-يرجى التنسيق معنا عند الإمكان أو تزويدنا بإشعار الحوالة، مع خالص التقدير.`;
-}
-
 export function buildHearingReminderMessage(params: {
   firmName: string;
   legalCase: LegalCase;
@@ -579,3 +568,298 @@ export function buildCaseDossierDocxContent(params: {
 
   return parts.join('\n\n────────────────────────\n\n');
 }
+
+export interface CalendarDiaryExportItem {
+  date: string;
+  time: string;
+  categoryLabel: string;
+  title: string;
+  location: string;
+  caseOrClient: string;
+  notesOrAction: string;
+}
+
+export function buildCalendarDiaryPrintHtml(params: {
+  letterhead: FirmLetterheadConfig;
+  title: string;
+  scopeLabel: string;
+  preparedBy: string;
+  items: CalendarDiaryExportItem[];
+}): string {
+  const { letterhead, title, scopeLabel, preparedBy, items } = params;
+  const rowsHtml = items
+    .map(
+      (item, idx) => `
+      <tr>
+        <td style="text-align:center">${idx + 1}</td>
+        <td>${escapeHtml(item.date)}</td>
+        <td>${escapeHtml(item.time || '—')}</td>
+        <td>${escapeHtml(item.categoryLabel)}</td>
+        <td><strong>${escapeHtml(item.title)}</strong></td>
+        <td>${escapeHtml(item.location || '—')}</td>
+        <td>${escapeHtml(item.caseOrClient || '—')}</td>
+        <td>${escapeHtml(item.notesOrAction || '—')}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `
+    ${renderLetterheadHeaderHtml(letterhead)}
+    <div class="badge-line badge-ok">${escapeHtml(scopeLabel)} · إجمالي البنود: ${items.length}</div>
+    <h1>${escapeHtml(title)}</h1>
+    <table>
+      <tbody>
+        <tr><th style="width:24%">المكتب</th><td>${escapeHtml(letterhead.firmName)}</td></tr>
+        <tr><th>نطاق الكشف</th><td>${escapeHtml(scopeLabel)}</td></tr>
+        <tr><th>أعدّه</th><td>${escapeHtml(preparedBy)}</td></tr>
+      </tbody>
+    </table>
+    <h2>جدول الجلسات والمواعيد والمدد النظامية</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:5%">م</th>
+          <th style="width:11%">التاريخ</th>
+          <th style="width:8%">الوقت</th>
+          <th style="width:12%">التصنيف</th>
+          <th style="width:20%">البيان / الموضوع</th>
+          <th style="width:14%">المحكمة / المكان</th>
+          <th style="width:14%">القضية / الموكل</th>
+          <th style="width:16%">الإجراء / الملاحظات</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml || '<tr><td colspan="8" style="text-align:center">لا توجد مواعيد في هذا النطاق.</td></tr>'}
+      </tbody>
+    </table>
+    ${renderLetterheadFooterHtml(letterhead)}
+  `;
+}
+
+export function buildFirmExecutiveReportPrintHtml(params: {
+  letterhead: FirmLetterheadConfig;
+  firmName: string;
+  preparedByName: string;
+  periodLabel?: string;
+  activeCasesCount: number;
+  totalCasesCount: number;
+  activeClientsCount: number;
+  draftsCount: number;
+  upcomingHearingsCount: number;
+  completedHearingsCount: number;
+  poasCount?: number;
+  teamMembersCount?: number;
+  tasksCount?: number;
+  financialSummaryRows?: Array<{
+    currency: string;
+    agreed: number;
+    collected: number;
+    expenses: number;
+    net: number;
+  }>;
+  casesList?: Array<{
+    caseNumber: string;
+    title: string;
+    clientName: string;
+    court: string;
+    statusLabel: string;
+  }>;
+  casesByType: Array<{ type: string; count: number }>;
+  casesByStatus: Array<{ statusLabel: string; count: number }>;
+  courtsList: Array<{ court: string; count: number }>;
+  completedHearingsList: Array<{ date: string; caseNumber: string; caseTitle: string; court: string; notes: string }>;
+  recentAuditSummary: string[];
+}): string {
+  const {
+    letterhead,
+    firmName,
+    preparedByName,
+    periodLabel,
+    activeCasesCount,
+    totalCasesCount,
+    activeClientsCount,
+    draftsCount,
+    upcomingHearingsCount,
+    completedHearingsCount,
+    poasCount,
+    teamMembersCount,
+    tasksCount,
+    financialSummaryRows = [],
+    casesList = [],
+    casesByType,
+    casesByStatus,
+    courtsList,
+    completedHearingsList,
+    recentAuditSummary,
+  } = params;
+
+  const typeRows = casesByType
+    .map((item) => `<tr><td>${escapeHtml(item.type)}</td><td style="text-align:center">${item.count}</td></tr>`)
+    .join('');
+
+  const statusRows = casesByStatus
+    .map((item) => `<tr><td>${escapeHtml(item.statusLabel)}</td><td style="text-align:center">${item.count}</td></tr>`)
+    .join('');
+
+  const courtRows = courtsList
+    .map((item) => `<tr><td>${escapeHtml(item.court)}</td><td style="text-align:center">${item.count}</td></tr>`)
+    .join('');
+
+  const hearingRows = completedHearingsList
+    .slice(0, 15)
+    .map(
+      (h) => `<tr>
+        <td>${escapeHtml(h.date)}</td>
+        <td>${escapeHtml(h.caseNumber)}</td>
+        <td>${escapeHtml(h.caseTitle)}</td>
+        <td>${escapeHtml(h.court)}</td>
+        <td>${escapeHtml(h.notes || '—')}</td>
+      </tr>`
+    )
+    .join('');
+
+  const financeHtml =
+    financialSummaryRows.length > 0
+      ? `
+    <h2>الملخص المالي والأتعاب والمصروفات</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>العملة</th>
+          <th style="text-align:center">الأتعاب المتفق عليها</th>
+          <th style="text-align:center">المحصل الفعلي</th>
+          <th style="text-align:center">المصروفات المسجلة</th>
+          <th style="text-align:center">صافي التدفق</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${financialSummaryRows
+          .map(
+            (r) => `<tr>
+              <td><strong>${escapeHtml(r.currency)}</strong></td>
+              <td style="text-align:center">${r.agreed.toLocaleString('en-US')}</td>
+              <td style="text-align:center">${r.collected.toLocaleString('en-US')}</td>
+              <td style="text-align:center">${r.expenses.toLocaleString('en-US')}</td>
+              <td style="text-align:center"><strong>${r.net.toLocaleString('en-US')}</strong></td>
+            </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`
+      : '';
+
+  const casesTableHtml =
+    casesList.length > 0
+      ? `
+    <h2>ملخص سجل القضايا (${casesList.length})</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:14%">رقم القضية</th>
+          <th style="width:30%">عنوان القضية</th>
+          <th style="width:20%">الموكل</th>
+          <th style="width:22%">المحكمة</th>
+          <th style="width:14%">الحالة</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${casesList
+          .slice(0, 20)
+          .map(
+            (c) => `<tr>
+              <td>${escapeHtml(c.caseNumber)}</td>
+              <td>${escapeHtml(c.title)}</td>
+              <td>${escapeHtml(c.clientName)}</td>
+              <td>${escapeHtml(c.court)}</td>
+              <td>${escapeHtml(c.statusLabel)}</td>
+            </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`
+      : '';
+
+  const auditRows = recentAuditSummary
+    .map((s) => `<li>${escapeHtml(s)}</li>`)
+    .join('');
+
+  return `
+    ${renderLetterheadHeaderHtml(letterhead)}
+    <div class="badge-line badge-ok">تقرير نشاط المكتب الشامل وإحصائيات القضايا والأتعاب والجلسات · ${escapeHtml(firmName)}</div>
+    <h1>التقرير التنفيذي الشامل لنشاط المكتب والملفات القانونية</h1>
+    <table>
+      <tbody>
+        <tr><th style="width:22%">المكتب القانوني</th><td>${escapeHtml(firmName)}</td><th style="width:22%">تاريخ الإصدار</th><td>${escapeHtml(new Date().toLocaleDateString('ar-YE'))}</td></tr>
+        <tr><th>أعدّه</th><td>${escapeHtml(preparedByName)}</td><th>نطاق التقرير</th><td>${escapeHtml(periodLabel || 'كامل سجل نشاط المكتب')}</td></tr>
+      </tbody>
+    </table>
+
+    <h2>مؤشرات الأداء الرئيسية (KPIs)</h2>
+    <table>
+      <thead>
+        <tr><th>المؤشر</th><th>العدد / القيمة</th><th>الوصف التوضيحي</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>القضايا النشطة</strong></td><td style="text-align:center"><strong>${activeCasesCount}</strong></td><td>القضايا قيد المرافعة أو المتابعة من إجمالي ${totalCasesCount} قضية مسجلة</td></tr>
+        <tr><td><strong>الجلسات المنجزة</strong></td><td style="text-align:center"><strong>${completedHearingsCount}</strong></td><td>إجمالي الجلسات القضائية والمرافعات التي تم إنجازها واكتمالها</td></tr>
+        <tr><td><strong>الموكلون النشطون</strong></td><td style="text-align:center"><strong>${activeClientsCount}</strong></td><td>سجل الموكلين والأفراد والشركات</td></tr>
+        <tr><td><strong>المحررات والعرائض</strong></td><td style="text-align:center"><strong>${draftsCount}</strong></td><td>المسودات والعقود والمذكرات المسجلة</td></tr>
+        <tr><td><strong>الجلسات القادمة</strong></td><td style="text-align:center"><strong>${upcomingHearingsCount}</strong></td><td>الجلسات والمواعيد المجدولة خلال الفترة القادمة</td></tr>
+        ${typeof poasCount === 'number' ? `<tr><td><strong>الوكالات الشرعية</strong></td><td style="text-align:center"><strong>${poasCount}</strong></td><td>الوكالات الموثقة والمرتبطة بالموكلين والقضايا</td></tr>` : ''}
+        ${typeof tasksCount === 'number' ? `<tr><td><strong>المهام الإجرائية</strong></td><td style="text-align:center"><strong>${tasksCount}</strong></td><td>مهام المتابعة وتجهيز الملفات والمذكرات</td></tr>` : ''}
+        ${typeof teamMembersCount === 'number' ? `<tr><td><strong>أعضاء الفريق</strong></td><td style="text-align:center"><strong>${teamMembersCount}</strong></td><td>المحامون والمستشارون والمتدربون النشطون بالمكتب</td></tr>` : ''}
+      </tbody>
+    </table>
+
+    ${financeHtml}
+
+    <div style="display:flex; gap:14px;">
+      <div style="flex:1;">
+        <h2>توزيع القضايا حسب النوع</h2>
+        <table>
+          <thead><tr><th>نوع القضية</th><th style="width:25%; text-align:center">العدد</th></tr></thead>
+          <tbody>${typeRows || '<tr><td colspan="2" style="text-align:center">لا توجد بيانات</td></tr>'}</tbody>
+        </table>
+      </div>
+      <div style="flex:1;">
+        <h2>توزيع القضايا حسب الحالة</h2>
+        <table>
+          <thead><tr><th>حالة القضية</th><th style="width:25%; text-align:center">العدد</th></tr></thead>
+          <tbody>${statusRows || '<tr><td colspan="2" style="text-align:center">لا توجد بيانات</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <h2>أبرز المحاكم والجهات القضائية</h2>
+    <table>
+      <thead><tr><th>المحكمة / الجهة القضائية</th><th style="width:20%; text-align:center">عدد القضايا</th></tr></thead>
+      <tbody>${courtRows || '<tr><td colspan="2" style="text-align:center">لا توجد بيانات</td></tr>'}</tbody>
+    </table>
+
+    ${casesTableHtml}
+
+    <h2>سجل الجلسات والمرافعات المنجزة (${completedHearingsList.length})</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:14%">التاريخ</th>
+          <th style="width:15%">رقم القضية</th>
+          <th style="width:25%">اسم القضية</th>
+          <th style="width:22%">المحكمة</th>
+          <th style="width:24%">ملاحظات / الإجراء</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${hearingRows || '<tr><td colspan="5" style="text-align:center">لا توجد جلسات منجزة مسجلة في السجل.</td></tr>'}
+      </tbody>
+    </table>
+
+    <h2>أبرز أحداث ونشاط المكتب الأخيرة</h2>
+    <ul>${auditRows || '<li>لا توجد أنشطة مسجلة حديثاً.</li>'}</ul>
+
+    ${renderLetterheadFooterHtml(letterhead)}
+  `;
+}
+
+
+

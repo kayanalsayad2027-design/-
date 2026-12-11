@@ -46,7 +46,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 150 },
-        "role": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "trainee", "admin_staff", "billing"] },
+        "role": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "trainee", "admin_staff"] },
         "status": { "type": "string", "enum": ["active", "suspended"] },
         "inviteCode": { "type": "string", "maxLength": 64 },
         "joinedAt": { "type": "string", "format": "date-time" },
@@ -63,7 +63,7 @@
         "firmId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "firmName": { "type": "string", "minLength": 2, "maxLength": 200 },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
-        "role": { "type": "string", "enum": ["partner", "lawyer", "paralegal", "trainee", "admin_staff", "billing"] },
+        "role": { "type": "string", "enum": ["partner", "lawyer", "paralegal", "trainee", "admin_staff"] },
         "inviteCode": { "type": "string", "minLength": 6, "maxLength": 64 },
         "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
@@ -174,7 +174,7 @@
     },
     "CaseDocument": {
       "title": "CaseDocument",
-      "description": "Document metadata and OCR-extracted text for a case",
+      "description": "Document metadata, supplement classification, and OCR-extracted text for a case",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -184,11 +184,29 @@
         "fileName": { "type": "string", "maxLength": 250 },
         "mimeType": { "type": "string", "maxLength": 120 },
         "extractedText": { "type": "string", "maxLength": 50000 },
+        "attachmentType": { "type": "string", "enum": ["word", "pdf", "image", "archive", "text"] },
+        "fileSizeBytes": { "type": "integer" },
+        "hasStoredFile": { "type": "boolean" },
+        "chunkCount": { "type": "integer" },
         "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "uploadedByName": { "type": "string", "maxLength": 150 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "caseId", "title", "category", "fileName", "uploadedByUid", "uploadedByName", "createdAt"]
+    },
+    "CaseDocumentChunk": {
+      "title": "CaseDocumentChunk",
+      "description": "Base64-encoded binary supplement chunk (Word, PDF, or scanned image) attached to a case document",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "docId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "index": { "type": "integer" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 500000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "docId", "index", "data", "createdByUid", "createdAt"]
     },
     "TimelineEvent": {
       "title": "TimelineEvent",
@@ -293,29 +311,6 @@
       },
       "required": ["id", "action", "resourceType", "actorUid", "createdAt"]
     },
-    "LegalInvoice": {
-      "title": "LegalInvoice",
-      "description": "Firm client billing invoice and fee tracking record",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
-        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "caseId": { "type": "string", "maxLength": 128 },
-        "caseTitle": { "type": "string", "maxLength": 250 },
-        "description": { "type": "string", "minLength": 2, "maxLength": 1000 },
-        "amount": { "type": "number" },
-        "paidAmount": { "type": "number" },
-        "currency": { "type": "string", "enum": ["YER", "SAR", "USD"] },
-        "dueDate": { "type": "string", "minLength": 4, "maxLength": 40 },
-        "status": { "type": "string", "enum": ["pending", "partial", "paid", "cancelled"] },
-        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "invoiceNumber", "clientId", "clientName", "description", "amount", "paidAmount", "currency", "dueDate", "status", "createdByUid", "createdAt", "updatedAt"]
-    },
     "LegalAppointment": {
       "title": "LegalAppointment",
       "description": "Firm or personal legal appointment, deadline, or legal diary entry linked to cases and Google Calendar",
@@ -353,7 +348,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "targetAgentId": { "type": "string", "enum": ["all", "orchestrator", "research", "drafting", "case_analysis", "defense_strategy", "contract_review", "ocr", "legal_review", "deadline"] },
+        "targetAgentId": { "type": "string", "enum": ["all", "orchestrator", "research", "drafting", "case_analysis", "defense_strategy", "contract_review", "ocr", "legal_review", "deadline", "petition_evaluator"] },
         "title": { "type": "string", "minLength": 2, "maxLength": 200 },
         "sourceType": { "type": "string", "enum": ["prompt", "image", "pdf", "docx", "audio"] },
         "fileName": { "type": "string", "maxLength": 250 },
@@ -419,7 +414,7 @@
         "traineeName": { "type": "string", "minLength": 1, "maxLength": 150 },
         "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 150 },
-        "senderRole": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "trainee", "admin_staff", "billing"] },
+        "senderRole": { "type": "string", "enum": ["owner", "partner", "lawyer", "paralegal", "trainee", "admin_staff"] },
         "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
         "priority": { "type": "string", "enum": ["normal", "urgent"] },
         "caseId": { "type": "string", "maxLength": 128 },
@@ -438,8 +433,8 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "title": { "type": "string", "minLength": 2, "maxLength": 200 },
-        "category": { "type": "string", "enum": ["attendance", "case_handling", "drafting_standards", "confidentiality", "trainees", "communications", "financial", "general"] },
-        "audience": { "type": "string", "enum": ["all", "lawyers_and_trainees", "trainees_only", "admin_and_billing"] },
+        "category": { "type": "string", "enum": ["attendance", "case_handling", "drafting_standards", "confidentiality", "trainees", "communications", "general"] },
+        "audience": { "type": "string", "enum": ["all", "lawyers_and_trainees", "trainees_only", "admin_staff"] },
         "enforcement": { "type": "string", "enum": ["mandatory", "important", "advisory"] },
         "content": { "type": "string", "minLength": 2, "maxLength": 8000 },
         "effectiveDate": { "type": "string", "maxLength": 40 },
@@ -503,6 +498,122 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "category", "title", "question", "expertAnswer", "yemeniLawBasis", "authorUid", "authorName", "tags", "status", "createdDate", "createdAt", "updatedAt"]
+    },
+    "FeeAgreement": {
+      "title": "FeeAgreement",
+      "description": "Law firm client fee agreement and billing contract linked to client and optional legal case",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agreementNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "agreementType": { "type": "string", "enum": ["fixed", "milestone", "retainer", "percentage"] },
+        "totalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["YER", "USD", "SAR"] },
+        "status": { "type": "string", "enum": ["active", "partially_paid", "paid", "cancelled"] },
+        "signedDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "agreementNumber", "clientId", "clientName", "title", "agreementType", "totalAmount", "currency", "status", "signedDate", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "FeePayment": {
+      "title": "FeePayment",
+      "description": "Client fee payment receipt / invoice installment recorded against a fee agreement",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "agreementId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agreementTitle": { "type": "string", "maxLength": 250 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["YER", "USD", "SAR"] },
+        "paymentMethod": { "type": "string", "enum": ["cash", "bank_transfer", "cheque", "wallet"] },
+        "paymentDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "receivedByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "receiptNumber", "agreementId", "clientId", "clientName", "amount", "currency", "paymentMethod", "paymentDate", "receivedByName", "createdByUid", "createdAt"]
+    },
+    "PowerOfAttorney": {
+      "title": "PowerOfAttorney",
+      "description": "Registered legal or Sharia power of attorney with notary authority, validity dates, and granted legal authorities",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "poaNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "poaType": { "type": "string", "enum": ["general", "special", "corporate"] },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "attorneyNames": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "issuingAuthority": { "type": "string", "minLength": 2, "maxLength": 250 },
+        "issueDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "expiryDate": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "authorities": { "type": "array" },
+        "caseId": { "type": "string", "maxLength": 128 },
+        "caseNumber": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "poaNumber", "poaType", "clientId", "clientName", "attorneyNames", "issuingAuthority", "issueDate", "status", "authorities", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "ClientPortalLink": {
+      "title": "ClientPortalLink",
+      "description": "Firm-managed record of shareable PIN-protected read-only client portal links",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "label": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "pinCode": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "includeFees": { "type": "boolean" },
+        "includePoa": { "type": "boolean" },
+        "expiresAt": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientId", "clientName", "label", "pinCode", "includeFees", "includePoa", "expiresAt", "isActive", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "PublicClientPortalRecord": {
+      "title": "PublicClientPortalRecord",
+      "description": "AES-GCM encrypted read-only snapshot accessible strictly by unguessable capability token ID and client PIN",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 20, "maxLength": 128 },
+        "firmId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "firmName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "expiresAt": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "encryptedPayload": { "type": "string", "minLength": 10, "maxLength": 80000 },
+        "saltHex": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "ivHex": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "firmId", "firmName", "expiresAt", "isActive", "encryptedPayload", "saltHex", "ivHex", "createdByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -550,6 +661,10 @@
       "schema": { "$ref": "#/entities/CaseDocument" },
       "description": "Documents and OCR text for a legal case"
     },
+    "/firms/{firmId}/cases/{caseId}/documents/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CaseDocumentChunk" },
+      "description": "Binary attachment chunks (Word, PDF, images) for a case document supplement"
+    },
     "/firms/{firmId}/cases/{caseId}/timeline/{eventId}": {
       "schema": { "$ref": "#/entities/TimelineEvent" },
       "description": "Chronological timeline events for a legal case"
@@ -573,10 +688,6 @@
     "/firms/{firmId}/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Security and compliance audit logs"
-    },
-    "/firms/{firmId}/invoices/{invoiceId}": {
-      "schema": { "$ref": "#/entities/LegalInvoice" },
-      "description": "Firm client billing invoices and payment tracking"
     },
     "/firms/{firmId}/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/LegalAppointment" },
@@ -609,6 +720,26 @@
     "/firms/{firmId}/consultations/{consultationId}": {
       "schema": { "$ref": "#/entities/LegalConsultation" },
       "description": "Firm-persisted interactive legal consultations and grounded advisory opinions"
+    },
+    "/firms/{firmId}/feeAgreements/{agreementId}": {
+      "schema": { "$ref": "#/entities/FeeAgreement" },
+      "description": "Client legal fee agreements and contracts"
+    },
+    "/firms/{firmId}/feePayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/FeePayment" },
+      "description": "Recorded fee payment receipts and installments"
+    },
+    "/firms/{firmId}/powersOfAttorney/{poaId}": {
+      "schema": { "$ref": "#/entities/PowerOfAttorney" },
+      "description": "Powers of attorney registry with notary tracking and authority scopes"
+    },
+    "/firms/{firmId}/clientPortalLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/ClientPortalLink" },
+      "description": "Firm-managed shareable client portal tokens and PIN metadata"
+    },
+    "/clientPortalLinks/{tokenId}": {
+      "schema": { "$ref": "#/entities/PublicClientPortalRecord" },
+      "description": "Encrypted public read-only client portal snapshots indexed by unguessable token"
     }
   }
 }

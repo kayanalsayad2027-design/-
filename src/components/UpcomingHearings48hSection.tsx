@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlarmClock,
   Bell,
@@ -60,35 +60,6 @@ function loadSavedPreferences(): ReminderPreferences {
   return { enabled: true, leadHours: 24, soundEnabled: true };
 }
 
-function playGentleReminderTone(): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, now);
-    osc.frequency.setValueAtTime(880, now + 0.14);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.36);
-    setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 500);
-  } catch {
-    // ignore autoplay restriction
-  }
-}
-
 export const UpcomingHearings48hSection: React.FC<UpcomingHearings48hSectionProps> = ({
   caseSchedules,
   appointments,
@@ -103,7 +74,6 @@ export const UpcomingHearings48hSection: React.FC<UpcomingHearings48hSectionProp
   const [pendingGoogleSync, setPendingGoogleSync] = useState<Upcoming48HourHearing | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncMessage, setSyncMessage] = useState('');
-  const notifiedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     try {
@@ -130,7 +100,7 @@ export const UpcomingHearings48hSection: React.FC<UpcomingHearings48hSectionProp
     [appointments, caseSchedules.hearings, nowTickMs]
   );
 
-  // Automatic Reminder Evaluator
+  // Visual Reminder Evaluator (audio & desktop alerts handled globally by CriticalAlertsCenter)
   useEffect(() => {
     if (!prefs.enabled) {
       setActiveAlertHearings([]);
@@ -141,31 +111,7 @@ export const UpcomingHearings48hSection: React.FC<UpcomingHearings48hSectionProp
       (h) => h.hoursRemaining <= prefs.leadHours && !dismissedIds.includes(h.id)
     );
     setActiveAlertHearings(due);
-
-    const freshToNotify = due.filter((h) => !notifiedIdsRef.current.has(h.id));
-    if (freshToNotify.length === 0) return;
-
-    freshToNotify.forEach((h) => notifiedIdsRef.current.add(h.id));
-
-    if (prefs.soundEnabled) {
-      playGentleReminderTone();
-    }
-
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      const first = freshToNotify[0];
-      const extraText =
-        freshToNotify.length > 1
-          ? ` (+${freshToNotify.length - 1} جلسات أخرى خلال ${prefs.leadHours} ساعة)`
-          : '';
-      try {
-        new Notification(`تذكير بجلسة قضائية قريبة: ${first.title}`, {
-          body: `${first.court} · ${first.date} الساعة ${first.time} (${first.urgencyLabel})${extraText}`,
-        });
-      } catch {
-        // ignore restricted notification environments
-      }
-    }
-  }, [dismissedIds, prefs.enabled, prefs.leadHours, prefs.soundEnabled, upcoming48h]);
+  }, [dismissedIds, prefs.enabled, prefs.leadHours, upcoming48h]);
 
   const handleToggleAutoReminder = async () => {
     const nextEnabled = !prefs.enabled;

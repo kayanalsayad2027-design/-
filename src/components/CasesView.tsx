@@ -7,7 +7,6 @@ import {
   FileText,
   Clock,
   Sparkles,
-  Upload,
   Printer,
   Download,
   Copy,
@@ -17,23 +16,38 @@ import {
   ClipboardList,
   Users,
   Edit3,
-  Trash2,
   X,
   Briefcase,
   RefreshCw,
+  FolderKanban,
+  FileBadge,
+  Upload,
+  Paperclip,
+  Image as ImageIcon,
+  Loader2,
+  Eye,
 } from 'lucide-react';
 import { auth, getGoogleCalendarAccessToken } from '../lib/firebase.ts';
 import { createGoogleCalendarEvent } from '../services/googleCalendarService.ts';
+import { CaseDocumentsPanel } from './CaseDocumentsPanel.tsx';
+import { EvidenceBundleModal } from './EvidenceBundleModal.tsx';
+import { checkClientPoaAuthorities, getPoaValidity } from '../lib/poaUtils.ts';
+import {
+  ATTACHMENT_TYPE_LABELS_AR,
+  detectAttachmentType,
+  formatFileSizeAr,
+  readFileAsBase64,
+} from '../lib/caseAttachments.ts';
+import { CASE_DOCUMENT_CATEGORIES } from '../lib/caseDocuments.ts';
 import {
   addCaseDocument,
   addCaseHearing,
   addCaseTask,
-  deleteCaseDocument,
   loadCaseBundle,
+  makeId,
   saveAppointment,
   saveCase,
   toggleCaseTaskStatus,
-  updateCaseDocument,
   updateCaseHearing,
   updateCaseHearingStatus,
   updateCaseStatus,
@@ -62,11 +76,13 @@ import {
   printOfficialHtmlDocument,
   resolveFirmLetterhead,
 } from '../lib/letterhead.ts';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   CASE_FOLLOWUP_MODE_LABELS_AR,
   CASE_STATUS_LABELS_AR,
   ROLE_PERMISSIONS,
   type CaseDocument,
+  type CaseDocumentAttachmentType,
   type CaseFollowUpMode,
   type CaseHearing,
   type CaseStatus,
@@ -76,6 +92,7 @@ import {
   type FirmMember,
   type LegalAppointment,
   type LegalCase,
+  type PowerOfAttorney,
   type TimelineEvent,
 } from '../types/legal.ts';
 import type { FirmCaseScheduleBundle } from '../services/firmService.ts';
@@ -87,6 +104,7 @@ interface CasesViewProps {
   clients: ClientRecord[];
   cases: LegalCase[];
   members: FirmMember[];
+  poas?: PowerOfAttorney[];
   caseSchedules?: FirmCaseScheduleBundle;
   appointments?: LegalAppointment[];
   initialSelectedCaseId?: string | null;
@@ -133,6 +151,7 @@ export const CasesView: React.FC<CasesViewProps> = ({
   clients,
   cases,
   members,
+  poas = [],
   caseSchedules = { hearings: [], tasks: [] },
   appointments = [],
   initialSelectedCaseId,
@@ -178,6 +197,18 @@ export const CasesView: React.FC<CasesViewProps> = ({
   const [followUpFilter, setFollowUpFilter] = useState<'all' | CaseFollowUpMode>('all');
   const [tagsText, setTagsText] = useState('');
   const [tagFilter, setTagFilter] = useState<string | 'all'>('all');
+  const [stagedCaseAttachments, setStagedCaseAttachments] = useState<
+    Array<{
+      id: string;
+      file: File;
+      title: string;
+      category: string;
+      attachmentType: CaseDocumentAttachmentType;
+      sizeBytes: number;
+    }>
+  >([]);
+  const [overviewAttachBusy, setOverviewAttachBusy] = useState(false);
+  const [overviewAttachNotice, setOverviewAttachNotice] = useState('');
 
   // Inline quick-edit tracking state inside Case Overview
   const [editingTracking, setEditingTracking] = useState(false);
@@ -209,14 +240,8 @@ export const CasesView: React.FC<CasesViewProps> = ({
   const [taskAssigneeName, setTaskAssigneeName] = useState(currentMember.displayName);
   const [taskDueDate, setTaskDueDate] = useState('');
   const [taskPriority, setTaskPriority] = useState<CaseTask['priority']>('medium');
-  const [docTitle, setDocTitle] = useState('');
-  const [docCategory, setDocCategory] = useState('عقد / مستند');
-  const [docFileName, setDocFileName] = useState('');
-  const [docMimeType, setDocMimeType] = useState('text/plain');
-  const [docExtractedText, setDocExtractedText] = useState('');
-  const [ocrBusy, setOcrBusy] = useState(false);
 
-  // Inline edit state for case movements (hearings, tasks, documents/files)
+  // Inline edit state for case movements (hearings, tasks)
   const [editingHearingId, setEditingHearingId] = useState<string | null>(null);
   const [editHearingDate, setEditHearingDate] = useState('');
   const [editHearingCourt, setEditHearingCourt] = useState('');
@@ -236,18 +261,6 @@ export const CasesView: React.FC<CasesViewProps> = ({
   const [editTaskStatus, setEditTaskStatus] = useState<CaseTask['status']>('pending');
   const [savingTask, setSavingTask] = useState(false);
 
-  const [editingDocId, setEditingDocId] = useState<string | null>(null);
-  const [editDocTitle, setEditDocTitle] = useState('');
-  const [editDocCategory, setEditDocCategory] = useState('');
-  const [editDocFileName, setEditDocFileName] = useState('');
-  const [editDocMimeType, setEditDocMimeType] = useState('text/plain');
-  const [editDocExtractedText, setEditDocExtractedText] = useState('');
-  const [editDocOcrBusy, setEditDocOcrBusy] = useState(false);
-  const [editDocNotice, setEditDocNotice] = useState('');
-  const [savingDoc, setSavingDoc] = useState(false);
-  const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
-  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
-
   // Deadlines calculator state
   const [deadlineRuleId, setDeadlineRuleId] = useState(YEMENI_DEADLINE_RULES[0].id);
   const [deadlineStartDate, setDeadlineStartDate] = useState(
@@ -255,10 +268,9 @@ export const CasesView: React.FC<CasesViewProps> = ({
   );
 
   const [busy, setBusy] = useState(false);
-  const [exportingDossier, setExportingDossier] = useState(false);
   const [copiedHearingId, setCopiedHearingId] = useState<string | null>(null);
-  const [docExtractNotice, setDocExtractNotice] = useState('');
   const [error, setError] = useState('');
+  const [evidenceBundleOpen, setEvidenceBundleOpen] = useState(false);
 
   const deadlineCalc = useMemo(() => {
     try {
@@ -284,6 +296,16 @@ export const CasesView: React.FC<CasesViewProps> = ({
     () => cases.find((c) => c.id === selectedCaseId) || null,
     [cases, selectedCaseId]
   );
+
+  const selectedCasePoaCheck = useMemo(() => {
+    if (!selectedCase) return null;
+    return checkClientPoaAuthorities({
+      poas,
+      clientId: selectedCase.clientId,
+      caseId: selectedCase.id,
+      requiredAuthorities: ['litigation'],
+    });
+  }, [poas, selectedCase]);
 
   const refreshBundle = async (cid: string) => {
     try {
@@ -433,10 +455,9 @@ export const CasesView: React.FC<CasesViewProps> = ({
     setEditingTracking(false);
     setEditingHearingId(null);
     setEditingTaskId(null);
-    setEditingDocId(null);
-    setConfirmDeleteDocId(null);
     setTimelineCategoryFilter('all');
     setTimelineSearch('');
+    setOverviewAttachNotice('');
     if (selectedCase) {
       setHearingSyncCaseStatus(selectedCase.status);
       setTaskAssigneeName(selectedCase.followUpByName || selectedCase.leadLawyerName);
@@ -523,6 +544,7 @@ export const CasesView: React.FC<CasesViewProps> = ({
     setRegistrationDate(new Date().toISOString().slice(0, 10));
     setFactsSummary('');
     setTagsText('');
+    setStagedCaseAttachments([]);
     setError('');
     setShowCreateForm(true);
   };
@@ -547,8 +569,133 @@ export const CasesView: React.FC<CasesViewProps> = ({
     setFormStatus(c.status);
     setRegistrationDate(c.registrationDate);
     setFactsSummary(c.factsSummary || '');
+    setStagedCaseAttachments([]);
     setError('');
     setShowCreateForm(true);
+  };
+
+  const uploadCaseAttachmentsBatch = async (
+    targetCaseId: string,
+    targetCaseType: string,
+    targetCourt: string,
+    items: Array<{
+      file: File;
+      title: string;
+      category: string;
+      attachmentType: CaseDocumentAttachmentType;
+    }>
+  ): Promise<number> => {
+    let savedCount = 0;
+    const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+
+    for (const item of items.slice(0, 10)) {
+      const prepared = await readFileAsBase64(item.file);
+      let extractedText = '';
+      let finalCategory = item.category || CASE_DOCUMENT_CATEGORIES[9];
+      let finalTitle = item.title.trim() || item.file.name;
+
+      if (token) {
+        try {
+          const resp = await fetch('/api/cases/extract-document', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              fileBase64: prepared.base64,
+              fileMimeType: prepared.mimeType,
+              fileName: item.file.name,
+              autoClassify: true,
+              caseType: targetCaseType,
+              court: targetCourt,
+            }),
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              extractedText?: string;
+              classification?: { category?: string; suggestedTitle?: string };
+            };
+            extractedText = String(data.extractedText || '').trim();
+            if (
+              data.classification?.category &&
+              finalCategory === CASE_DOCUMENT_CATEGORIES[9]
+            ) {
+              finalCategory = data.classification.category;
+            }
+            if (
+              data.classification?.suggestedTitle &&
+              finalTitle === item.file.name.replace(/\.[^.]+$/, '')
+            ) {
+              finalTitle = data.classification.suggestedTitle;
+            }
+          }
+        } catch {
+          // Proceed with saving the original binary attachment even if AI OCR fails
+        }
+      }
+
+      await addCaseDocument(firmId, targetCaseId, {
+        title: finalTitle,
+        category: finalCategory,
+        fileName: item.file.name,
+        mimeType: prepared.mimeType,
+        extractedText,
+        attachmentType: item.attachmentType,
+        fileSizeBytes: prepared.sizeBytes,
+        fileBase64: prepared.base64,
+        uploadedByUid: currentMember.uid,
+        uploadedByName: currentMember.displayName,
+      });
+      savedCount += 1;
+    }
+
+    return savedCount;
+  };
+
+  const handleStageCaseFormAttachments = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const added = Array.from(fileList)
+      .slice(0, 10 - stagedCaseAttachments.length)
+      .map((file) => ({
+        id: makeId('att'),
+        file,
+        title: file.name.replace(/\.[^.]+$/, '') || file.name,
+        category: CASE_DOCUMENT_CATEGORIES[9],
+        attachmentType: detectAttachmentType(file.name, file.type),
+        sizeBytes: file.size,
+      }));
+    setStagedCaseAttachments((prev) => [...prev, ...added].slice(0, 10));
+  };
+
+  const handleQuickOverviewAttachmentsUpload = async (fileList: FileList | null) => {
+    if (!selectedCase || !fileList || fileList.length === 0) return;
+    setError('');
+    setOverviewAttachNotice('');
+    setOverviewAttachBusy(true);
+    try {
+      const items = Array.from(fileList)
+        .slice(0, 10)
+        .map((file) => ({
+          file,
+          title: file.name.replace(/\.[^.]+$/, '') || file.name,
+          category: CASE_DOCUMENT_CATEGORIES[9],
+          attachmentType: detectAttachmentType(file.name, file.type),
+        }));
+      const count = await uploadCaseAttachmentsBatch(
+        selectedCase.id,
+        selectedCase.caseType,
+        selectedCase.court,
+        items
+      );
+      setOverviewAttachNotice(`تم إرفاق وحفظ ${count} ملفات مرفقة في القضية بنجاح.`);
+      await refreshBundle(selectedCase.id);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إرفاق الملفات إلى القضية.');
+    } finally {
+      setOverviewAttachBusy(false);
+    }
   };
 
   const handleSaveCase = async (e: React.FormEvent) => {
@@ -608,6 +755,17 @@ export const CasesView: React.FC<CasesViewProps> = ({
         currentMember.email,
         editingCase?.status
       );
+
+      if (stagedCaseAttachments.length > 0) {
+        await uploadCaseAttachmentsBatch(
+          saved.id,
+          saved.caseType,
+          saved.court,
+          stagedCaseAttachments
+        );
+      }
+
+      setStagedCaseAttachments([]);
       setShowCreateForm(false);
       await onRefresh();
       setSelectedCaseId(saved.id);
@@ -831,169 +989,6 @@ export const CasesView: React.FC<CasesViewProps> = ({
     }
   };
 
-  const extractUploadedFileContent = async (
-    file: File
-  ): Promise<{ fileName: string; mimeType: string; extractedText: string; notice: string }> => {
-    if (file.size > 15 * 1024 * 1024) {
-      throw new Error('حجم الملف يتجاوز 15 ميجابايت.');
-    }
-    const lowerName = file.name.toLowerCase();
-    if (file.type.startsWith('text/') || lowerName.endsWith('.txt')) {
-      const txt = await file.text();
-      return {
-        fileName: file.name,
-        mimeType: file.type || 'text/plain',
-        extractedText: txt.slice(0, 45000),
-        notice: 'تمت قراءة الملف النصي بنجاح.',
-      };
-    }
-
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    const chunkSize = 0x8000;
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-    }
-    const base64 = btoa(binary);
-    const token = await auth.currentUser?.getIdToken();
-    const resp = await fetch('/api/cases/extract-document', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        fileBase64: base64,
-        fileMimeType: file.type,
-        fileName: file.name,
-      }),
-    });
-    const data = (await resp.json()) as {
-      extractedText?: string;
-      detectedKind?: string;
-      filesProcessed?: string[];
-      error?: string;
-    };
-    if (!resp.ok) {
-      throw new Error(data.error || 'تعذر استخراج محتوى المستند.');
-    }
-    const count = Array.isArray(data.filesProcessed) ? data.filesProcessed.length : 1;
-    return {
-      fileName: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      extractedText: String(data.extractedText || ''),
-      notice:
-        data.detectedKind === 'zip' || count > 1
-          ? `تم استخراج محتوى ${count} ملفات من الأرشيف المضغوط بنجاح.`
-          : 'تم استخراج نص المستند بنجاح.',
-    };
-  };
-
-  const handleFileUploadWithOcr = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setDocFileName(file.name);
-    setDocMimeType(file.type || 'text/plain');
-    setDocExtractNotice('');
-    if (!docTitle) setDocTitle(file.name.replace(/\.[^.]+$/, ''));
-
-    setOcrBusy(true);
-    setError('');
-    try {
-      const res = await extractUploadedFileContent(file);
-      setDocExtractedText(res.extractedText);
-      setDocExtractNotice(res.notice);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر استخراج النص من الملف.');
-    } finally {
-      setOcrBusy(false);
-    }
-  };
-
-  const openEditDocument = (d: CaseDocument) => {
-    setEditingDocId(d.id);
-    setEditDocTitle(d.title);
-    setEditDocCategory(d.category);
-    setEditDocFileName(d.fileName);
-    setEditDocMimeType(d.mimeType || 'text/plain');
-    setEditDocExtractedText(d.extractedText || '');
-    setEditDocNotice('');
-    setConfirmDeleteDocId(null);
-  };
-
-  const handleReplaceDocFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setEditDocFileName(file.name);
-    setEditDocMimeType(file.type || 'text/plain');
-    setEditDocNotice('');
-    setEditDocOcrBusy(true);
-    setError('');
-    try {
-      const res = await extractUploadedFileContent(file);
-      setEditDocExtractedText(res.extractedText);
-      setEditDocNotice(`تم استبدال الملف (${res.fileName}): ${res.notice}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر استخراج محتوى الملف الجديد.');
-    } finally {
-      setEditDocOcrBusy(false);
-    }
-  };
-
-  const handleSaveEditDocument = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedCase || !editingDocId || !editDocTitle.trim()) return;
-    setSavingDoc(true);
-    setError('');
-    try {
-      await updateCaseDocument(
-        firmId,
-        selectedCase.id,
-        editingDocId,
-        {
-          title: editDocTitle,
-          category: editDocCategory,
-          fileName: editDocFileName || `${editDocTitle.trim()}.txt`,
-          mimeType: editDocMimeType,
-          extractedText: editDocExtractedText,
-        },
-        currentMember.uid,
-        currentMember.displayName
-      );
-      setEditingDocId(null);
-      setEditDocNotice('');
-      await refreshBundle(selectedCase.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تعديل ملف/مستند القضية.');
-    } finally {
-      setSavingDoc(false);
-    }
-  };
-
-  const handleDeleteDocument = async (d: CaseDocument) => {
-    if (!selectedCase) return;
-    setDeletingDocId(d.id);
-    setError('');
-    try {
-      await deleteCaseDocument(
-        firmId,
-        selectedCase.id,
-        d.id,
-        d.title,
-        currentMember.uid,
-        currentMember.displayName
-      );
-      setConfirmDeleteDocId(null);
-      if (editingDocId === d.id) setEditingDocId(null);
-      await refreshBundle(selectedCase.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر حذف المستند.');
-    } finally {
-      setDeletingDocId(null);
-    }
-  };
-
   const exportableTimeline = useMemo<TimelineEvent[]>(
     () =>
       selectedCase
@@ -1024,80 +1019,12 @@ export const CasesView: React.FC<CasesViewProps> = ({
     printOfficialHtmlDocument(bodyHtml, `ملف-القضية-${selectedCase.caseNumber}`);
   };
 
-  const handleExportCaseDossierDocx = async () => {
+  const [wordPreviewModalOpen, setWordPreviewModalOpen] = useState(false);
+  const [customDossierContent, setCustomDossierContent] = useState<{ caseId: string; content: string } | null>(null);
+
+  const handleExportCaseDossierDocx = () => {
     if (!selectedCase || !selectedCaseHealth) return;
-    setExportingDossier(true);
-    setError('');
-    try {
-      const letterhead = resolveFirmLetterhead(firm);
-      const token = await auth.currentUser?.getIdToken();
-      const content = buildCaseDossierDocxContent({
-        legalCase: selectedCase,
-        health: selectedCaseHealth,
-        hearings,
-        tasks,
-        documents,
-        timeline: exportableTimeline,
-      });
-      const followUpLabel =
-        selectedCase.followUpMode === 'trainee'
-          ? `أحد المتدربين: ${selectedCase.followUpByName || 'غير محدد'}`
-          : `المحامي نفسه: ${selectedCase.followUpByName || selectedCase.leadLawyerName}`;
-      const effectiveNextHearing =
-        selectedCase.nextHearingDate || selectedCaseHealth.nextHearingDate || 'غير محدد';
-      const summaryRows = [
-        { label: 'رقم القضية', value: selectedCase.caseNumber },
-        { label: 'حالة القضية', value: CASE_STATUS_LABELS_AR[selectedCase.status] },
-        { label: 'الموكل', value: selectedCase.clientName },
-        { label: 'المحامي المسؤول', value: selectedCase.leadLawyerName },
-        { label: 'تتم متابعة القضية من قبل', value: followUpLabel },
-        { label: 'القاضي الذي لديه القضية', value: selectedCase.judgeName || '—' },
-        { label: 'المحكمة المختصة', value: `${selectedCase.court}${selectedCase.circuit ? ` (${selectedCase.circuit})` : ''}` },
-        { label: 'نوع القضية', value: selectedCase.caseType },
-        { label: 'موعد الجلسة', value: effectiveNextHearing },
-        { label: 'تاريخ القيد', value: selectedCase.registrationDate },
-        { label: 'أطراف القضية', value: (selectedCase.parties || []).join(' · ') || '—' },
-        { label: 'الإجراء المطلوب من المحامي', value: selectedCase.requiredLawyerAction || '—' },
-      ];
-      const resp = await fetch('/api/export/docx', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          title: `ملف القضية الشامل: ${selectedCase.title}`,
-          docType: 'ملف قضية رسمي',
-          firmName: letterhead.firmName,
-          firmSubtitle: letterhead.subtitle,
-          footerNote: letterhead.footerNote,
-          stampText: letterhead.stampText,
-          logoBase64: letterhead.logoBase64,
-          status: 'approved',
-          statusLabel: `ملف قضية رسمي · ${CASE_STATUS_LABELS_AR[selectedCase.status]}`,
-          hideDraftBanner: true,
-          summaryRows,
-          version: 1,
-          content,
-          citations: [],
-        }),
-      });
-      if (!resp.ok) {
-        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || 'تعذر تصدير ملف القضية إلى Word.');
-      }
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `ملف-القضية-${selectedCase.caseNumber.replace(/[^a-zA-Z0-9_-]+/g, '_')}.docx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تصدير ملف القضية إلى Word.');
-    } finally {
-      setExportingDossier(false);
-    }
+    setWordPreviewModalOpen(true);
   };
 
   const handleCopyHearingReminder = async (h: CaseHearing) => {
@@ -1112,30 +1039,6 @@ export const CasesView: React.FC<CasesViewProps> = ({
     window.setTimeout(() => {
       setCopiedHearingId((prev) => (prev === h.id ? null : prev));
     }, 2500);
-  };
-
-  const handleSaveDocument = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedCase || !docTitle.trim()) return;
-    try {
-      await addCaseDocument(firmId, selectedCase.id, {
-        title: docTitle.trim(),
-        category: docCategory,
-        fileName: docFileName || `${docTitle.trim()}.txt`,
-        mimeType: docMimeType || 'text/plain',
-        extractedText: docExtractedText.trim(),
-        uploadedByUid: currentMember.uid,
-        uploadedByName: currentMember.displayName,
-      });
-      setDocTitle('');
-      setDocFileName('');
-      setDocMimeType('text/plain');
-      setDocExtractedText('');
-      setDocExtractNotice('');
-      await refreshBundle(selectedCase.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر حفظ المستند.');
-    }
   };
 
   return (
@@ -1499,10 +1402,110 @@ export const CasesView: React.FC<CasesViewProps> = ({
                 className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
+
+            {/* Direct Case Attachments Upload inside Create/Edit Case Form */}
+            <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                    <span>مرفقات القضية (Word / PDF / صور)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    يمكنك إرفاق ملفات Word أو PDF أو صور المستندات مباشرة عند فتح ملف القضية ليتم حفظ نسخها الأصلية واستخراج نصوصها آلياً.
+                  </p>
+                </div>
+                <label className="px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+                  <Upload className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                  <span>اختيار مرفقات (Word · PDF · صور)</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".docx,.doc,.zip,.pdf,image/*,.txt,.md"
+                    onChange={(e) => {
+                      handleStageCaseFormAttachments(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {stagedCaseAttachments.length > 0 && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900 text-xs">
+                  {stagedCaseAttachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="p-2.5 grid grid-cols-1 md:grid-cols-12 gap-2 items-center"
+                    >
+                      <div className="md:col-span-5 flex items-center gap-2 min-w-0">
+                        {att.attachmentType === 'image' ? (
+                          <ImageIcon className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                        ) : (
+                          <FileText className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                        )}
+                        <input
+                          type="text"
+                          value={att.title}
+                          onChange={(e) =>
+                            setStagedCaseAttachments((prev) =>
+                              prev.map((x) =>
+                                x.id === att.id ? { ...x, title: e.target.value } : x
+                              )
+                            )
+                          }
+                          className="w-full px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                      <div className="md:col-span-4">
+                        <select
+                          value={att.category}
+                          onChange={(e) =>
+                            setStagedCaseAttachments((prev) =>
+                              prev.map((x) =>
+                                x.id === att.id ? { ...x, category: e.target.value } : x
+                              )
+                            )
+                          }
+                          className="w-full px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        >
+                          {CASE_DOCUMENT_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="md:col-span-3 flex items-center justify-between md:justify-end gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="truncate font-mono-num">
+                          {ATTACHMENT_TYPE_LABELS_AR[att.attachmentType]} · {formatFileSizeAr(att.sizeBytes)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStagedCaseAttachments((prev) =>
+                              prev.filter((x) => x.id !== att.id)
+                            )
+                          }
+                          className="p-1 text-slate-400 hover:text-red-600"
+                          title="إزالة المرفق"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowCreateForm(false)}
+                onClick={() => {
+                  setStagedCaseAttachments([]);
+                  setShowCreateForm(false);
+                }}
                 className="px-4 py-2 text-xs text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 إلغاء
@@ -1512,7 +1515,13 @@ export const CasesView: React.FC<CasesViewProps> = ({
                 disabled={busy}
                 className="px-4 py-2 text-xs font-medium bg-slate-900 dark:bg-amber-700 text-white rounded-lg hover:bg-slate-800 dark:hover:bg-amber-600"
               >
-                {busy ? 'جارٍ الحفظ...' : 'حفظ ملف القضية'}
+                {busy
+                  ? stagedCaseAttachments.length > 0
+                    ? 'جارٍ حفظ القضية والمرفقات...'
+                    : 'جارٍ الحفظ...'
+                  : stagedCaseAttachments.length > 0
+                  ? `حفظ ملف القضية و(${stagedCaseAttachments.length}) مرفقات`
+                  : 'حفظ ملف القضية'}
               </button>
             </div>
           </form>
@@ -1739,6 +1748,42 @@ export const CasesView: React.FC<CasesViewProps> = ({
                       {selectedCaseHealth.reasons.join(' · ')}
                     </p>
                   )}
+                  {selectedCasePoaCheck && (
+                    <div className="pt-1">
+                      {selectedCasePoaCheck.bestPoa ? (
+                        (() => {
+                          const validity = getPoaValidity(selectedCasePoaCheck.bestPoa);
+                          const isWarn = validity.state === 'expiring_soon';
+                          return (
+                            <div
+                              className={`inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium ${
+                                isWarn
+                                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                              }`}
+                            >
+                              <FileBadge className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                وكالة #{selectedCasePoaCheck.bestPoa.poaNumber} ({validity.label})
+                                {selectedCasePoaCheck.missingAuthorities.length > 0
+                                  ? ' · تنبيه: تحقق من صلاحية المرافعة'
+                                  : ' · تخول المرافعة'}
+                              </span>
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-[11px] font-medium">
+                          <FileBadge className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {selectedCasePoaCheck.hasAnyPoa
+                              ? 'تنبيه: الوكالات المسجلة لهذا الموكل منتهية أو ملغاة'
+                              : 'لم تُسجّل وكالة شرعية للموكل في سجل الوكالات بعد'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {perms.canManageCases && (
@@ -1785,13 +1830,21 @@ export const CasesView: React.FC<CasesViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={exportingDossier}
                     onClick={handleExportCaseDossierDocx}
-                    className="px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1 whitespace-nowrap disabled:opacity-60"
-                    title="تصدير ملف القضية الشامل بصيغة Word (.docx)"
+                    className="px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1 whitespace-nowrap"
+                    title="معاينة وتحرير ملف القضية الشامل قبل التصدير بصيغة Word (.docx)"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>{exportingDossier ? 'جارٍ التصدير...' : 'ملف القضية Word'}</span>
+                    <span>معاينة وتصدير Word</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('documents')}
+                    className="px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 rounded-lg hover:bg-amber-100/70 dark:hover:bg-amber-900/40 flex items-center gap-1 whitespace-nowrap"
+                    title="إضافة ومعاينة مرفقات القضية (Word / PDF / صور)"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" />
+                    <span>مرفقات القضية ({documents.length})</span>
                   </button>
                   {perms.canManageCases && (
                     <>
@@ -1826,7 +1879,7 @@ export const CasesView: React.FC<CasesViewProps> = ({
                   { id: 'hearings', label: `الجلسات (${hearings.length})` },
                   { id: 'tasks', label: `المهام (${tasks.length})` },
                   { id: 'deadlines', label: 'حاسبة المدد' },
-                  { id: 'documents', label: `المستندات (${documents.length})` },
+                  { id: 'documents', label: `المستندات ومكملات الملف (${documents.length})` },
                   { id: 'timeline', label: `سجل الأحداث (${unifiedTimeline.length})` },
                 ].map((tab) => (
                   <button
@@ -2257,6 +2310,118 @@ export const CasesView: React.FC<CasesViewProps> = ({
                             <p className="text-slate-500 dark:text-slate-400">لم تُدرج أطراف بعد.</p>
                           )}
                         </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Direct Case Attachments (Word / PDF / Images) Card inside Case Overview */}
+                  <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <Paperclip className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                          <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                            مرفقات ومكملات القضية (Word / PDF / صور)
+                          </h3>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                          إجمالي المرفقات: {documents.length} · محفوظة كملفات أصلية:{' '}
+                          {documents.filter((d) => d.hasStoredFile).length}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {perms.canManageHearingsAndTasks && (
+                          <label className="px-3 py-1.5 text-[11px] font-medium bg-slate-900 dark:bg-amber-700 text-white rounded-md hover:bg-slate-800 dark:hover:bg-amber-600 cursor-pointer flex items-center gap-1.5 whitespace-nowrap">
+                            {overviewAttachBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {overviewAttachBusy
+                                ? 'جارٍ الرفع والحفظ...'
+                                : 'إضافة مرفقات (Word / PDF / صور)'}
+                            </span>
+                            <input
+                              type="file"
+                              multiple
+                              disabled={overviewAttachBusy}
+                              accept=".docx,.doc,.zip,.pdf,image/*,.txt,.md"
+                              onChange={(e) => {
+                                handleQuickOverviewAttachmentsUpload(e.target.files);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('documents')}
+                          className="px-2.5 py-1.5 text-[11px] font-medium border border-slate-300 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>فتح قسم المرفقات والمعاينة</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {overviewAttachNotice && (
+                      <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                        {overviewAttachNotice}
+                      </p>
+                    )}
+
+                    {documents.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        لم تُضف مرفقات لهذه القضية بعد. استخدم زر «إضافة مرفقات» أعلاه لإرفاق ملفات Word أو PDF أو صور.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {documents.slice(0, 6).map((docItem) => {
+                          const attType =
+                            docItem.attachmentType ??
+                            detectAttachmentType(docItem.fileName, docItem.mimeType);
+                          return (
+                            <button
+                              key={docItem.id}
+                              type="button"
+                              onClick={() => setActiveTab('documents')}
+                              className="text-right p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-400 dark:hover:border-amber-700 transition-colors flex items-center justify-between gap-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {attType === 'image' ? (
+                                  <ImageIcon className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                                ) : (
+                                  <FileText
+                                    className={`w-4 h-4 shrink-0 ${
+                                      attType === 'word'
+                                        ? 'text-blue-700 dark:text-blue-400'
+                                        : attType === 'pdf'
+                                        ? 'text-rose-700 dark:text-rose-400'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                    }`}
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    {docItem.title}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono-num">
+                                    {ATTACHMENT_TYPE_LABELS_AR[attType]}
+                                    {docItem.fileSizeBytes
+                                      ? ` · ${formatFileSizeAr(docItem.fileSizeBytes)}`
+                                      : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className="text-[11px] font-medium text-amber-800 dark:text-amber-400 shrink-0">
+                                معاينة
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -2956,220 +3121,42 @@ export const CasesView: React.FC<CasesViewProps> = ({
                 </div>
               )}
 
-              {/* Documents & OCR Tab */}
+              {/* Documents & AI Extraction/Classification Tab */}
               {activeTab === 'documents' && (
                 <div className="space-y-4">
-                  {perms.canManageHearingsAndTasks && (
-                    <form
-                      onSubmit={handleSaveDocument}
-                      className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg space-y-3"
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/70 text-xs">
+                    <div>
+                      <p className="font-bold text-slate-900 dark:text-slate-100">
+                        حافظة المستندات المفهرسة لتقديمها للمحكمة
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                        رتّب مستندات القضية وحدد صفتها (أصل / صورة طبق الأصل) ووجه الاستدلال لتصديرها كحافظة رسمية.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEvidenceBundleOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-amber-600 text-white text-xs font-bold hover:bg-slate-800 dark:hover:bg-amber-500 whitespace-nowrap"
                     >
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <input
-                          type="text"
-                          required
-                          value={docTitle}
-                          onChange={(e) => setDocTitle(e.target.value)}
-                          placeholder="عنوان المستند *"
-                          className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500"
-                        />
-                        <input
-                          type="text"
-                          value={docCategory}
-                          onChange={(e) => setDocCategory(e.target.value)}
-                          placeholder="التصنيف (عقد، حكم، وكالة...)"
-                          className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500"
-                        />
-                        <label className="px-3 py-1.5 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-center gap-2">
-                          <Upload className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">
-                            {ocrBusy
-                              ? 'جارٍ استخراج النص والمحتوى...'
-                              : docFileName || 'رفع Word / ZIP / PDF / صورة / نص'}
-                          </span>
-                          <input
-                            type="file"
-                            accept=".docx,.zip,.pdf,image/*,.txt"
-                            onChange={handleFileUploadWithOcr}
-                            className="hidden"
-                          />
-                        </label>
-                      </div>
-                      {docExtractNotice && (
-                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                          {docExtractNotice}
-                        </p>
-                      )}
-                      <textarea
-                        rows={3}
-                        value={docExtractedText}
-                        onChange={(e) => setDocExtractedText(e.target.value)}
-                        placeholder="النص المستخرج من Word / الأرشيف المضغوط ZIP / PDF / الصور..."
-                        className="w-full px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500"
-                      />
-                      <button
-                        type="submit"
-                        disabled={ocrBusy}
-                        className="px-4 py-1.5 text-xs font-medium bg-slate-900 dark:bg-amber-700 text-white rounded hover:bg-slate-800 dark:hover:bg-amber-600 flex items-center gap-1.5"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>حفظ المستند في ملف القضية</span>
-                      </button>
-                    </form>
-                  )}
-                  <div className="space-y-2">
-                    {documents.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400">لا توجد مستندات مرفقة بعد.</p>
-                    ) : (
-                      documents.map((d) => (
-                        <div
-                          key={d.id}
-                          className="p-3 border border-slate-200 dark:border-slate-800 rounded-lg text-xs space-y-2"
-                        >
-                          {editingDocId === d.id ? (
-                            <form
-                              onSubmit={handleSaveEditDocument}
-                              className="space-y-2.5 bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800"
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="font-bold text-slate-900 dark:text-slate-100">
-                                  تعديل بيانات أو استبدال ملف القضية
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingDocId(null)}
-                                  className="text-slate-500 hover:text-slate-800 dark:text-slate-400"
-                                >
-                                  <X className="w-4 h-4" />
-                                </button>
-                              </div>
-                              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                                <input
-                                  type="text"
-                                  required
-                                  value={editDocTitle}
-                                  onChange={(e) => setEditDocTitle(e.target.value)}
-                                  placeholder="عنوان المستند *"
-                                  className="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                                />
-                                <input
-                                  type="text"
-                                  value={editDocCategory}
-                                  onChange={(e) => setEditDocCategory(e.target.value)}
-                                  placeholder="التصنيف"
-                                  className="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                                />
-                                <label className="px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-center gap-1.5">
-                                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">
-                                    {editDocOcrBusy
-                                      ? 'جارٍ معالجة الملف الجديد...'
-                                      : `استبدال الملف (${editDocFileName})`}
-                                  </span>
-                                  <input
-                                    type="file"
-                                    accept=".docx,.zip,.pdf,image/*,.txt"
-                                    onChange={handleReplaceDocFileUpload}
-                                    className="hidden"
-                                  />
-                                </label>
-                              </div>
-                              {editDocNotice && (
-                                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                                  {editDocNotice}
-                                </p>
-                              )}
-                              <div>
-                                <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                                  محتوى المستند / النص المستخرج (قابل للتعديل والتنقيح)
-                                </label>
-                                <textarea
-                                  rows={4}
-                                  value={editDocExtractedText}
-                                  onChange={(e) => setEditDocExtractedText(e.target.value)}
-                                  className="w-full px-2.5 py-1.5 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                                />
-                              </div>
-                              <div className="flex justify-end gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingDocId(null)}
-                                  className="px-3 py-1 border border-slate-300 dark:border-slate-700 rounded text-slate-700 dark:text-slate-300"
-                                >
-                                  إلغاء
-                                </button>
-                                <button
-                                  type="submit"
-                                  disabled={savingDoc || editDocOcrBusy}
-                                  className="px-3 py-1 font-medium bg-slate-900 dark:bg-amber-700 text-white rounded hover:bg-slate-800 dark:hover:bg-amber-600 disabled:opacity-60"
-                                >
-                                  {savingDoc ? 'جارٍ الحفظ...' : 'حفظ تعديلات الملف'}
-                                </button>
-                              </div>
-                            </form>
-                          ) : (
-                            <>
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                  <span className="font-semibold text-slate-900 dark:text-slate-100">{d.title}</span>
-                                  <span className="text-slate-500 dark:text-slate-400 mr-2">
-                                    {d.category} · {d.fileName}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                  {perms.canManageHearingsAndTasks && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditDocument(d)}
-                                      className="px-2 py-0.5 text-[11px] border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1"
-                                    >
-                                      <Edit3 className="w-3 h-3" />
-                                      <span>تعديل الملف</span>
-                                    </button>
-                                  )}
-                                  {perms.canManageFirm && (
-                                    confirmDeleteDocId === d.id ? (
-                                      <div className="flex items-center gap-1">
-                                        <button
-                                          type="button"
-                                          disabled={deletingDocId === d.id}
-                                          onClick={() => handleDeleteDocument(d)}
-                                          className="px-2 py-0.5 text-[11px] bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-60"
-                                        >
-                                          {deletingDocId === d.id ? '...' : 'تأكيد الحذف'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteDocId(null)}
-                                          className="px-2 py-0.5 text-[11px] border border-slate-300 dark:border-slate-700 rounded text-slate-600 dark:text-slate-300"
-                                        >
-                                          إلغاء
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDeleteDocId(d.id)}
-                                        className="px-2 py-0.5 text-[11px] border border-red-200 dark:border-red-900/60 rounded text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center gap-1"
-                                      >
-                                        <Trash2 className="w-3 h-3" />
-                                        <span>حذف</span>
-                                      </button>
-                                    )
-                                  )}
-                                </div>
-                              </div>
-                              {d.extractedText && (
-                                <p className="text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 p-2 rounded border border-slate-100 dark:border-slate-800 whitespace-pre-wrap max-h-32 overflow-y-auto">
-                                  {d.extractedText}
-                                </p>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      ))
-                    )}
+                      <FolderKanban className="w-4 h-4" />
+                      إنشاء حافظة مستندات مفهرسة
+                    </button>
                   </div>
+
+                  <CaseDocumentsPanel
+                    key={selectedCase.id}
+                    firmId={firmId}
+                    selectedCase={selectedCase}
+                    documents={documents}
+                    currentMember={currentMember}
+                    canManageDocuments={perms.canManageHearingsAndTasks}
+                    canDeleteDocuments={perms.canManageFirm}
+                    onRefresh={() => refreshBundle(selectedCase.id)}
+                    onSendDocumentToDraftEditor={(docItem) =>
+                      onSendToDraftEditor(selectedCase, { hearings, documents: [docItem] })
+                    }
+                    onError={setError}
+                  />
                 </div>
               )}
 
@@ -3328,6 +3315,74 @@ export const CasesView: React.FC<CasesViewProps> = ({
           )}
         </div>
       </div>
+      {wordPreviewModalOpen && selectedCase && selectedCaseHealth && (
+        <WordDocumentPreviewEditorModal
+          key={`${selectedCase.id}-${wordPreviewModalOpen}`}
+          isOpen={wordPreviewModalOpen}
+          onClose={() => setWordPreviewModalOpen(false)}
+          initialTitle={`ملف القضية الشامل: ${selectedCase.title}`}
+          initialDocType="ملف قضية رسمي"
+          initialContent={
+            customDossierContent?.caseId === selectedCase.id
+              ? customDossierContent.content
+              : buildCaseDossierDocxContent({
+                  legalCase: selectedCase,
+                  health: selectedCaseHealth,
+                  hearings,
+                  tasks,
+                  documents,
+                  timeline: exportableTimeline,
+                })
+          }
+          initialCitations={[]}
+          initialStatus="approved"
+          statusLabel={`ملف قضية رسمي · ${CASE_STATUS_LABELS_AR[selectedCase.status]}`}
+          initialHideDraftBanner={true}
+          summaryRows={[
+            { label: 'رقم القضية', value: selectedCase.caseNumber },
+            { label: 'حالة القضية', value: CASE_STATUS_LABELS_AR[selectedCase.status] },
+            { label: 'الموكل', value: selectedCase.clientName },
+            { label: 'المحامي المسؤول', value: selectedCase.leadLawyerName },
+            {
+              label: 'تتم متابعة القضية من قبل',
+              value:
+                selectedCase.followUpMode === 'trainee'
+                  ? `أحد المتدربين: ${selectedCase.followUpByName || 'غير محدد'}`
+                  : `المحامي نفسه: ${selectedCase.followUpByName || selectedCase.leadLawyerName}`,
+            },
+            { label: 'القاضي الذي لديه القضية', value: selectedCase.judgeName || '—' },
+            {
+              label: 'المحكمة المختصة',
+              value: `${selectedCase.court}${selectedCase.circuit ? ` (${selectedCase.circuit})` : ''}`,
+            },
+            { label: 'نوع القضية', value: selectedCase.caseType },
+            {
+              label: 'موعد الجلسة',
+              value: selectedCase.nextHearingDate || selectedCaseHealth.nextHearingDate || 'غير محدد',
+            },
+            { label: 'تاريخ القيد', value: selectedCase.registrationDate },
+            { label: 'أطراف القضية', value: (selectedCase.parties || []).join(' · ') || '—' },
+            {
+              label: 'الإجراء المطلوب من المحامي',
+              value: selectedCase.requiredLawyerAction || '—',
+            },
+          ]}
+          letterhead={resolveFirmLetterhead(firm)}
+          fileNamePrefix={`ملف-القضية-${selectedCase.caseNumber}`}
+          onApplyChanges={({ content: updatedContent }) => {
+            setCustomDossierContent({ caseId: selectedCase.id, content: updatedContent });
+          }}
+        />
+      )}
+      {selectedCase && evidenceBundleOpen && (
+        <EvidenceBundleModal
+          isOpen={evidenceBundleOpen}
+          onClose={() => setEvidenceBundleOpen(false)}
+          firm={firm}
+          legalCase={selectedCase}
+          documents={documents}
+        />
+      )}
     </div>
   );
 };

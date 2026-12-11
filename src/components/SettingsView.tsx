@@ -17,6 +17,11 @@ import {
   CheckCircle2,
   AlertTriangle,
   RotateCcw,
+  Laptop,
+  Smartphone,
+  Wifi,
+  Shield,
+  Lock,
 } from 'lucide-react';
 import {
   FONT_PRESET_OPTIONS,
@@ -26,6 +31,7 @@ import {
 import { sha256Hex, updateUserProfile } from '../services/firmService.ts';
 import type { NavTab } from './DashboardView.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { FirmDatabaseBackupModal } from './FirmDatabaseBackupModal.tsx';
 import {
   ROLE_LABELS_AR,
   ROLE_PERMISSIONS,
@@ -34,15 +40,17 @@ import {
   type CustomClause,
   type Firm,
   type FirmMember,
+  type FeeAgreement,
+  type FeePayment,
   type LegalAppointment,
   type LegalCase,
   type LegalDraft,
-  type LegalInvoice,
+  type PowerOfAttorney,
   type UserProfile,
   type YemeniLegislation,
 } from '../types/legal.ts';
 
-type SettingsTab = 'profile' | 'appearance' | 'workflow' | 'data';
+type SettingsTab = 'profile' | 'appearance' | 'workflow' | 'data' | 'sync';
 
 interface SettingsViewProps {
   firm: Firm;
@@ -51,13 +59,16 @@ interface SettingsViewProps {
   clients: ClientRecord[];
   cases: LegalCase[];
   drafts: LegalDraft[];
-  invoices: LegalInvoice[];
   appointments: LegalAppointment[];
   customLaws: YemeniLegislation[];
   customClauses: CustomClause[];
   agentTrainings: AgentTrainingEntry[];
+  powersOfAttorney?: PowerOfAttorney[];
+  feeAgreements?: FeeAgreement[];
+  feePayments?: FeePayment[];
   onProfileUpdated: (p: UserProfile) => void;
   onNavigate: (tab: NavTab) => void;
+  onRefreshWorkspace?: () => Promise<void>;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -67,13 +78,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   clients,
   cases,
   drafts,
-  invoices,
   appointments,
   customLaws,
   customClauses,
   agentTrainings,
+  powersOfAttorney = [],
+  feeAgreements = [],
+  feePayments = [],
   onProfileUpdated,
   onNavigate,
+  onRefreshWorkspace,
 }) => {
   const {
     theme,
@@ -105,6 +119,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Data & Diagnostics State
   const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [showBackupModal, setShowBackupModal] = useState(false);
   const [serverHealthStatus, setServerHealthStatus] = useState<{
     checked: boolean;
     ok: boolean;
@@ -236,21 +251,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           clientsCount: clients.length,
           casesCount: cases.length,
           draftsCount: drafts.length,
-          invoicesCount: invoices.length,
           appointmentsCount: appointments.length,
           customLawsCount: customLaws.length,
           customClausesCount: customClauses.length,
           agentTrainingsCount: agentTrainings.length,
+          powersOfAttorneyCount: powersOfAttorney.length,
+          feeAgreementsCount: feeAgreements.length,
+          feePaymentsCount: feePayments.length,
         },
         data: {
           clients,
           cases,
           drafts,
-          invoices,
           appointments,
           customLaws,
           customClauses,
           agentTrainings,
+          powersOfAttorney,
+          feeAgreements,
+          feePayments,
         },
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -317,6 +336,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'appearance', label: 'المظهر والخطوط', icon: <Palette className="w-4 h-4 shrink-0" /> },
     { id: 'workflow', label: 'العمل والتنبيهات', icon: <Sliders className="w-4 h-4 shrink-0" /> },
     { id: 'data', label: 'النسخ الاحتياطي والبيانات', icon: <Database className="w-4 h-4 shrink-0" /> },
+    { id: 'sync', label: 'مزامنة الأجهزة (كمبيوتر وهاتف)', icon: <Laptop className="w-4 h-4 shrink-0" /> },
   ];
 
   const permissionItems: Array<{ label: string; allowed: boolean }> = [
@@ -325,7 +345,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { label: 'إنشاء وتعديل العرائض والعقود', allowed: perms.canCreateDrafts },
     { label: 'اعتماد المحررات النهائية', allowed: perms.canApproveDrafts },
     { label: 'تشغيل وتدريب الوكلاء الذكيين', allowed: perms.canRunAiAgents },
-    { label: 'إدارة الفوترة والأتعاب', allowed: perms.canManageBillingView },
   ];
 
   return (
@@ -821,7 +840,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     إدراج الترويسة والختم عند الطباعة الرسمية
                   </p>
                   <p className="text-slate-500 dark:text-slate-400">
-                    تطبيق ترويسة المكتب المعتمدة في ملفات PDF وكشوفات الحساب
+                    تطبيق ترويسة المكتب المعتمدة في ملفات PDF وملفات القضايا
                   </p>
                 </div>
               </label>
@@ -907,6 +926,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <Download className="w-4 h-4 shrink-0" />
                 <span>تصدير نسخة احتياطية كاملة (JSON)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBackupModal(true)}
+                className="px-4 py-2 text-xs font-medium bg-amber-800 hover:bg-amber-900 text-white rounded-lg flex items-center gap-2 whitespace-nowrap shadow-sm transition-colors"
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>إدارة النسخة الاحتياطية المشفرة (تصدير واستعادة .yla-enc)</span>
               </button>
               <button
                 type="button"
@@ -1011,6 +1038,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* TAB 5: Cross-Device Sync */}
+      {activeTab === 'sync' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 flex items-center justify-center text-amber-800 dark:text-amber-400">
+                  <Laptop className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    مزامنة الأجهزة الفورية بين الكمبيوتر والهاتف
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    البيانات متزامنة سحابياً عبر خوادم Google Cloud / Firebase Firestore في الوقت الفعلي
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  clearFeedback();
+                  if (onRefreshWorkspace) {
+                    await onRefreshWorkspace();
+                    setStatusMsg('تمت مزامنة وتحديث بيانات المكتب من السحابة بنجاح.');
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-amber-800 dark:bg-amber-600 text-white rounded-xl hover:bg-amber-900 flex items-center gap-2 shadow-sm transition-colors"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>مزامنة وتحديث البيانات الآن</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-slate-100">
+                  <Laptop className="w-4 h-4 text-amber-800 dark:text-amber-400" />
+                  <span>ربط الكمبيوتر واللابتوب</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                  افتح رابط التطبيق على متصفح الكمبيوتر وسجل الدخول بنفس حساب Google الخاص بك ({userProfile.email}) لتظهر جميع القضايا والمستندات فوراً.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-slate-100">
+                  <Smartphone className="w-4 h-4 text-amber-800 dark:text-amber-400" />
+                  <span>ربط الهاتف المحمول (PWA)</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                  ثبت التطبيق على هاتفك المحمول عبر زر تثبيت التطبيق (PWA)، وسجل الدخول بنفس الحساب لتتابع الجلسات والقضايا أثناء التنقل وفي المحاكم.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-slate-100">
+                  <Wifi className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>الوضع المزدوج والاتصال</span>
+                </div>
+                <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                  عند انقطاع الإنترنت، يعمل التطبيق محلياً بتشفير آمن (AES-GCM) وتتم المزامنة التلقائية مع السحابة فور عودة الاتصال دون أي فقدان للبيانات.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-4 text-xs">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-5 h-5 text-amber-800 dark:text-amber-400 shrink-0" />
+                <div>
+                  <p className="font-bold text-amber-950 dark:text-amber-200">حالة الاتصال السحابي للمكتب</p>
+                  <p className="text-amber-900/80 dark:text-amber-300/80 mt-0.5">
+                    المكتب الحالي: <span className="font-semibold">{firm.name}</span> · معرف الجلسة: <span className="font-mono-num">{firm.id.slice(0, 8)}...</span>
+                  </p>
+                </div>
+              </div>
+              <span className="px-3 py-1 bg-emerald-700 text-white font-semibold rounded-full text-[11px] whitespace-nowrap">
+                متصل ومزامن
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <FirmDatabaseBackupModal
+        isOpen={showBackupModal}
+        onClose={() => setShowBackupModal(false)}
+        firm={firm}
+        currentUserUid={userProfile.uid}
+        currentUserName={userProfile.displayName || currentMember.displayName}
+        currentUserEmail={userProfile.email}
+        clients={clients}
+        cases={cases}
+        drafts={drafts}
+        appointments={appointments}
+        customLaws={customLaws}
+        customClauses={customClauses}
+        agentTrainings={agentTrainings}
+        powersOfAttorney={powersOfAttorney}
+        feeAgreements={feeAgreements}
+        feePayments={feePayments}
+        onRestored={onRefreshWorkspace}
+      />
     </div>
   );
 };

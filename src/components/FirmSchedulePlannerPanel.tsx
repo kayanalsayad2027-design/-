@@ -23,12 +23,12 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { auth } from '../lib/firebase.ts';
 import {
   escapeHtml,
   printOfficialHtmlDocument,
   resolveFirmLetterhead,
 } from '../lib/letterhead.ts';
+import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   createTraineeWorkItem,
   deleteFirmWorkScheduleItem,
@@ -155,7 +155,15 @@ export const FirmSchedulePlannerPanel: React.FC<FirmSchedulePlannerPanelProps> =
   const [items, setItems] = useState<FirmWorkScheduleItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [exportingWord, setExportingWord] = useState(false);
+  const [wordPreviewConfig, setWordPreviewConfig] = useState<{
+    key: string;
+    title: string;
+    statusLabel: string;
+    summaryRows: Array<{ label: string; value: string }>;
+    tableColumns: string[];
+    tableRows: string[][];
+    content: string;
+  } | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
 
@@ -431,96 +439,55 @@ export const FirmSchedulePlannerPanel: React.FC<FirmSchedulePlannerPanelProps> =
     printOfficialHtmlDocument(html, `جدول الأعمال والجلسات - ${firm.name}`);
   };
 
-  const handleExportWord = async () => {
+  const handleExportWord = () => {
     if (targetItemsForActions.length === 0) {
       setError('لا توجد بنود في الجدول لتصديرها إلى Word.');
       return;
     }
-    setExportingWord(true);
     setError('');
     setStatusMsg('');
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        throw new Error('يرجى تسجيل الدخول لتصدير ملف Word.');
-      }
-      const lh = resolveFirmLetterhead(firm);
-      const tableColumns = [
-        'م',
-        'النوع',
-        'العمل / الجلسة',
-        'التاريخ والوقت',
-        'المحكمة / الجهة',
-        'المحامي المتابع',
-        'الإجراء المطلوب',
-        'الحالة',
-      ];
-      const tableRows = targetItemsForActions.map((item, idx) => [
-        String(idx + 1),
-        WORK_SCHEDULE_TYPE_LABELS_AR[item.itemType],
-        `${item.title}${item.caseNumber ? ` (قضية ${item.caseNumber})` : ''}`,
-        `${item.scheduledDate}${item.scheduledTime ? ` - ${item.scheduledTime}` : ''}`,
-        `${item.court}${item.circuit ? ` (${item.circuit})` : ''}`,
-        item.assignedLawyerName,
-        item.requiredAction,
-        WORK_SCHEDULE_STATUS_LABELS_AR[item.status],
-      ]);
 
-      const contentLines = targetItemsForActions
-        .map(
-          (item, idx) =>
-            `${idx + 1}. ${item.title} (${WORK_SCHEDULE_TYPE_LABELS_AR[item.itemType]}) — التاريخ: ${item.scheduledDate}${item.scheduledTime ? ` ${item.scheduledTime}` : ''} — المحكمة: ${item.court} — المحامي المتابع: ${item.assignedLawyerName} — الإجراء: ${item.requiredAction}`
-        )
-        .join('\n');
+    const tableColumns = [
+      'م',
+      'النوع',
+      'العمل / الجلسة',
+      'التاريخ والوقت',
+      'المحكمة / الجهة',
+      'المحامي المتابع',
+      'الإجراء المطلوب',
+      'الحالة',
+    ];
+    const tableRows = targetItemsForActions.map((item, idx) => [
+      String(idx + 1),
+      WORK_SCHEDULE_TYPE_LABELS_AR[item.itemType],
+      `${item.title}${item.caseNumber ? ` (قضية ${item.caseNumber})` : ''}`,
+      `${item.scheduledDate}${item.scheduledTime ? ` - ${item.scheduledTime}` : ''}`,
+      `${item.court}${item.circuit ? ` (${item.circuit})` : ''}`,
+      item.assignedLawyerName,
+      item.requiredAction,
+      WORK_SCHEDULE_STATUS_LABELS_AR[item.status],
+    ]);
 
-      const resp = await fetch('/api/export/docx', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          title: `جدول الأعمال والجلسات والمحاكم (${targetItemsForActions.length} بنود)`,
-          docType: 'جدول عمل وجلسات رسمي',
-          firmName: lh.firmName,
-          firmSubtitle: lh.subtitle,
-          footerNote: lh.footerNote,
-          stampText: lh.stampText,
-          logoBase64: lh.logoBase64,
-          status: 'approved',
-          statusLabel: `صادر من إدارة ${firm.name} · تاريخ الإصدار: ${getTodayIso()}`,
-          hideDraftBanner: true,
-          summaryRows: [
-            { label: 'اسم المكتب', value: firm.name },
-            { label: 'إجمالي البنود المصدرة', value: `${targetItemsForActions.length} بنود` },
-            { label: 'أعدّ الجدول', value: currentMember.displayName || 'مالك المكتب' },
-          ],
-          tableColumns,
-          tableRows,
-          version: 1,
-          content: `ملخص تفصيلي للجدول:\n${contentLines}`,
-          citations: [],
-        }),
-      });
+    const contentLines = targetItemsForActions
+      .map(
+        (item, idx) =>
+          `${idx + 1}. ${item.title} (${WORK_SCHEDULE_TYPE_LABELS_AR[item.itemType]}) — التاريخ: ${item.scheduledDate}${item.scheduledTime ? ` ${item.scheduledTime}` : ''} — المحكمة: ${item.court} — المحامي المتابع: ${item.assignedLawyerName} — الإجراء: ${item.requiredAction}`
+      )
+      .join('\n');
 
-      if (!resp.ok) {
-        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || 'تعذر إنشاء ملف Word.');
-      }
-
-      const blob = await resp.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `جدول-الاعمال-والجلسات-${getTodayIso()}.docx`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setStatusMsg('تم تصدير جدول الأعمال والجلسات إلى ملف Word (.docx) بترويسة المكتب.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تصدير ملف Word.');
-    } finally {
-      setExportingWord(false);
-    }
+    setWordPreviewConfig({
+      key: `schedule-${Date.now()}`,
+      title: `جدول الأعمال والجلسات والمحاكم (${targetItemsForActions.length} بنود)`,
+      statusLabel: `صادر من إدارة ${firm.name} · تاريخ الإصدار: ${getTodayIso()}`,
+      summaryRows: [
+        { label: 'اسم المكتب', value: firm.name },
+        { label: 'إجمالي البنود المصدرة', value: `${targetItemsForActions.length} بنود` },
+        { label: 'أعدّ الجدول', value: currentMember.displayName || 'مالك المكتب' },
+      ],
+      tableColumns,
+      tableRows,
+      content: `ملخص تفصيلي للجدول:\n${contentLines}`,
+    });
   };
 
   const dispatchItemsToTrainees = async (itemsToSend: FirmWorkScheduleItem[]) => {
@@ -666,12 +633,12 @@ export const FirmSchedulePlannerPanel: React.FC<FirmSchedulePlannerPanelProps> =
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleExportWord()}
-              disabled={exportingWord || targetItemsForActions.length === 0}
+              onClick={handleExportWord}
+              disabled={targetItemsForActions.length === 0}
               className="px-3.5 py-2 text-xs font-semibold bg-blue-700 dark:bg-blue-600 text-white rounded-lg hover:bg-blue-800 dark:hover:bg-blue-500 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <FileDown className="w-3.5 h-3.5" />
-              <span>{exportingWord ? 'جارٍ التصدير...' : 'تصدير Word'}</span>
+              <span>معاينة وتصدير Word</span>
             </button>
 
             <button
@@ -1536,6 +1503,25 @@ export const FirmSchedulePlannerPanel: React.FC<FirmSchedulePlannerPanelProps> =
             </table>
           </div>
         </div>
+      )}
+      {wordPreviewConfig && (
+        <WordDocumentPreviewEditorModal
+          key={wordPreviewConfig.key}
+          isOpen={Boolean(wordPreviewConfig)}
+          onClose={() => setWordPreviewConfig(null)}
+          initialTitle={wordPreviewConfig.title}
+          initialDocType="جدول عمل وجلسات رسمي"
+          initialContent={wordPreviewConfig.content}
+          initialCitations={[]}
+          initialStatus="approved"
+          statusLabel={wordPreviewConfig.statusLabel}
+          initialHideDraftBanner={true}
+          summaryRows={wordPreviewConfig.summaryRows}
+          tableColumns={wordPreviewConfig.tableColumns}
+          tableRows={wordPreviewConfig.tableRows}
+          letterhead={resolveFirmLetterhead(firm)}
+          fileNamePrefix={`جدول-الاعمال-والجلسات-${getTodayIso()}`}
+        />
       )}
     </div>
   );

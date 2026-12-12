@@ -7,6 +7,10 @@ import {
   buildXlsxWorkbookBlob,
 } from '../src/lib/excelExport.ts';
 import {
+  buildFirmActivityReportWorkbook,
+  buildXlsxWorkbookBlob,
+} from '../src/lib/excelExport.ts';
+import {
   assessCaseHealth,
   buildActiveCasesByCourt,
   buildActiveCasesByStatus,
@@ -2589,6 +2593,329 @@ describe('21. Printing Safety, WhatsApp Links, A4 Previews & Precedent Editor In
     expect(appSrc).toMatch(/<MultiAgentStudio[\s\S]*firm=\{activeFirm\}/);
   });
 });
+
+describe('22. Comprehensive Firm Activity Reports (PDF & RTL Multi-Sheet Excel .xlsx)', () => {
+  it('builds a valid RTL multi-sheet .xlsx workbook containing all firm activity sections and supports date filtering', async () => {
+    const firm = {
+      id: 'firm_rpt_1',
+      name: 'مكتب الحضرمي للمحاماة',
+      city: 'صنعاء',
+      ownerUid: 'uid_owner',
+    };
+
+    const sheets = buildFirmActivityReportWorkbook({
+      firm,
+      preparedByName: 'أ. طارق الحضرمي',
+      members: [
+        { uid: 'uid_owner', email: 'owner@firm.ye', displayName: 'أ. طارق الحضرمي', role: 'owner', status: 'active' },
+      ],
+      clients: [
+        {
+          id: 'cli_1',
+          clientNumber: 'C-101',
+          fullName: 'شركة سبأ التجارية',
+          clientType: 'organization',
+          phone: '777111222',
+          status: 'active',
+          createdByUid: 'uid_owner',
+        },
+      ],
+      cases: [
+        {
+          id: 'case_1',
+          caseNumber: '112/2026',
+          title: 'دعوى توريد بضائع',
+          caseType: 'تجاري',
+          court: 'المحكمة التجارية بالأمانة',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ التجارية',
+          leadLawyerUid: 'uid_owner',
+          leadLawyerName: 'أ. طارق الحضرمي',
+          registrationDate: '2026-03-15',
+          status: 'pleading',
+          createdByUid: 'uid_owner',
+        },
+        {
+          id: 'case_old',
+          caseNumber: '09/2025',
+          title: 'دعوى قديمة منتهية',
+          caseType: 'مدني',
+          court: 'محكمة غرب الأمانة',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ التجارية',
+          leadLawyerUid: 'uid_owner',
+          leadLawyerName: 'أ. طارق الحضرمي',
+          registrationDate: '2025-02-10',
+          status: 'closed',
+          createdByUid: 'uid_owner',
+        },
+      ],
+      drafts: [
+        {
+          id: 'drf_1',
+          caseId: 'case_1',
+          docType: 'صحيفة دعوى',
+          title: 'صحيفة دعوى تجارية محررة',
+          content: 'نص الصحيفة',
+          status: 'approved',
+          version: 2,
+          createdByUid: 'uid_owner',
+          updatedAt: '2026-03-16T10:00:00Z',
+        },
+      ],
+      auditLogs: [
+        {
+          id: 'log_1',
+          action: 'CREATE_CASE',
+          resourceType: 'case',
+          actorUid: 'uid_owner',
+          actorEmail: 'owner@firm.ye',
+          details: 'قيد قضية تجارية جديدة 112/2026',
+          createdAt: '2026-03-15T09:00:00Z',
+        },
+      ],
+      appointments: [
+        {
+          id: 'app_1',
+          title: 'اجتماع تسوية ودية',
+          appointmentType: 'meeting',
+          date: '2026-03-20',
+          assignedToUid: 'uid_owner',
+          assignedToName: 'أ. طارق الحضرمي',
+          isPersonal: false,
+          reminderMinutes: 60,
+          status: 'scheduled',
+          createdByUid: 'uid_owner',
+        },
+      ],
+      caseSchedules: {
+        hearings: [
+          {
+            id: 'h_1',
+            caseId: 'case_1',
+            caseNumber: '112/2026',
+            caseTitle: 'دعوى توريد بضائع',
+            clientName: 'شركة سبأ التجارية',
+            hearingDate: '2026-03-18',
+            court: 'المحكمة التجارية',
+            status: 'completed',
+            notes: 'تقديم المذكرة الختامية',
+            createdByUid: 'uid_owner',
+          },
+        ],
+        tasks: [
+          {
+            id: 't_1',
+            caseId: 'case_1',
+            caseNumber: '112/2026',
+            caseTitle: 'دعوى توريد بضائع',
+            clientName: 'شركة سبأ التجارية',
+            title: 'مراجعة حافظة المستندات',
+            dueDate: '2026-03-17',
+            priority: 'high',
+            status: 'completed',
+            createdByUid: 'uid_owner',
+          },
+        ],
+        timelineEvents: [],
+      },
+      powersOfAttorney: [
+        {
+          id: 'poa_1',
+          poaNumber: 'POA-2026-1',
+          poaType: 'corporate',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ التجارية',
+          attorneyNames: 'أ. طارق الحضرمي',
+          issuingAuthority: 'قلم التوثيق بالأمانة',
+          issueDate: '2026-01-05',
+          status: 'active',
+          authorities: ['litigation', 'collection'],
+          createdByUid: 'uid_owner',
+          createdByName: 'أ. طارق الحضرمي',
+        },
+      ],
+      feeAgreements: [
+        {
+          id: 'ag_1',
+          agreementNumber: 'F-01',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ التجارية',
+          caseId: 'case_1',
+          caseNumber: '112/2026',
+          title: 'أتعاب المرافعة التجارية',
+          agreementType: 'fixed',
+          totalAmount: 1500000,
+          currency: 'YER',
+          status: 'partially_paid',
+          signedDate: '2026-03-15',
+          createdByUid: 'uid_owner',
+          createdByName: 'أ. طارق الحضرمي',
+        },
+      ],
+      feePayments: [
+        {
+          id: 'pay_1',
+          receiptNumber: 'R-01',
+          agreementId: 'ag_1',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ التجارية',
+          caseId: 'case_1',
+          caseNumber: '112/2026',
+          amount: 500000,
+          currency: 'YER',
+          paymentMethod: 'bank_transfer',
+          paymentDate: '2026-03-16',
+          receivedByName: 'المحاسب',
+          createdByUid: 'uid_owner',
+        },
+      ],
+      expenses: [
+        {
+          id: 'exp_1',
+          caseId: 'case_1',
+          caseNumber: '112/2026',
+          title: 'رسوم قيد الدعوى',
+          category: 'court_fee',
+          amount: 45000,
+          currency: 'YER',
+          paidBy: 'أ. طارق الحضرمي',
+          date: '2026-03-15',
+          createdByUid: 'uid_owner',
+        },
+      ],
+    });
+
+    expect(sheets.map((s) => s.name)).toEqual([
+      'الملخص التنفيذي',
+      'سجل القضايا',
+      'الجلسات والمواعيد',
+      'الموكلون',
+      'الوكالات الشرعية',
+      'الأتعاب والمصروفات',
+      'المحررات والعقود',
+      'سجل النشاط والتدقيق',
+    ]);
+
+    const blob = await buildXlsxWorkbookBlob(sheets);
+    const buffer = await blob.arrayBuffer();
+    const zip = await JSZip.loadAsync(buffer);
+
+    const workbookXml = await zip.file('xl/workbook.xml')?.async('string');
+    const sheet1Xml = await zip.file('xl/worksheets/sheet1.xml')?.async('string');
+    const sheet2Xml = await zip.file('xl/worksheets/sheet2.xml')?.async('string');
+    const sheet6Xml = await zip.file('xl/worksheets/sheet6.xml')?.async('string');
+
+    expect(workbookXml).toContain('الملخص التنفيذي');
+    expect(workbookXml).toContain('الأتعاب والمصروفات');
+    expect(sheet1Xml).toContain('rightToLeft="1"');
+    expect(sheet2Xml).toContain('112/2026');
+    expect(sheet6Xml).toContain('1500000');
+    expect(sheet6Xml).toContain('500000');
+
+    // Filtered period excludes 2025 case
+    const filtered2026 = buildFirmActivityReportWorkbook({
+      firm,
+      preparedByName: 'أ. طارق',
+      clients: [],
+      cases: [
+        {
+          id: 'case_1',
+          caseNumber: '112/2026',
+          title: 'دعوى جديدة',
+          caseType: 'تجاري',
+          court: 'التجارية',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ',
+          leadLawyerUid: 'uid_owner',
+          leadLawyerName: 'أ. طارق',
+          registrationDate: '2026-03-15',
+          status: 'active',
+          createdByUid: 'uid_owner',
+        },
+        {
+          id: 'case_old',
+          caseNumber: '09/2025',
+          title: 'دعوى قديمة',
+          caseType: 'مدني',
+          court: 'مدنية',
+          clientId: 'cli_1',
+          clientName: 'شركة سبأ',
+          leadLawyerUid: 'uid_owner',
+          leadLawyerName: 'أ. طارق',
+          registrationDate: '2025-02-10',
+          status: 'closed',
+          createdByUid: 'uid_owner',
+        },
+      ],
+      drafts: [],
+      auditLogs: [],
+      appointments: [],
+      caseSchedules: { hearings: [], tasks: [], timelineEvents: [] },
+      fromDate: '2026-01-01',
+      toDate: '2026-12-31',
+      includeSections: ['cases'],
+    });
+
+    expect(filtered2026).toHaveLength(2);
+    expect(filtered2026[1].rows).toHaveLength(1);
+    expect(filtered2026[1].rows[0][0]).toBe('112/2026');
+  });
+
+  it('renders financial summary, period scope, and cases table in comprehensive PDF executive report HTML and exposes Excel/PDF buttons in FirmReportsView', () => {
+    const html = buildFirmExecutiveReportPrintHtml({
+      letterhead: resolveFirmLetterhead({
+        id: 'f1',
+        name: 'مكتب صنعاء للمحاماة',
+        city: 'صنعاء',
+        ownerUid: 'u1',
+      }),
+      firmName: 'مكتب صنعاء للمحاماة',
+      preparedByName: 'أ. خالد',
+      periodLabel: 'من 2026-01-01 إلى 2026-03-31',
+      activeCasesCount: 4,
+      totalCasesCount: 6,
+      activeClientsCount: 5,
+      draftsCount: 8,
+      upcomingHearingsCount: 2,
+      completedHearingsCount: 3,
+      poasCount: 2,
+      teamMembersCount: 4,
+      tasksCount: 7,
+      financialSummaryRows: [
+        { currency: 'YER', agreed: 1000000, collected: 600000, expenses: 100000, net: 500000 },
+      ],
+      casesList: [
+        {
+          caseNumber: '55/2026',
+          title: 'دعوى مقاولة',
+          clientName: 'مؤسسة البناء',
+          court: 'التجارية',
+          statusLabel: 'قيد المرافعة',
+        },
+      ],
+      casesByType: [{ type: 'تجاري', count: 4 }],
+      casesByStatus: [{ statusLabel: 'قيد المرافعة', count: 4 }],
+      courtsList: [{ court: 'التجارية', count: 4 }],
+      completedHearingsList: [],
+      recentAuditSummary: ['[2026-03-10] قيد دعوى جديدة'],
+    });
+
+    expect(html).toContain('من 2026-01-01 إلى 2026-03-31');
+    expect(html).toContain('الملخص المالي والأتعاب والمصروفات');
+    expect(html).toContain('1,000,000');
+    expect(html).toContain('55/2026');
+
+    const reportsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/FirmReportsView.tsx'),
+      'utf8'
+    );
+    expect(reportsSrc).toContain('تصدير Excel شامل (.xlsx)');
+    expect(reportsSrc).toContain('تصدير / طباعة PDF الرسمي');
+    expect(reportsSrc).toContain('downloadXlsxWorkbook');
+  });
+});
+
 
 describe('22. Comprehensive Firm Activity Reports (PDF & RTL Multi-Sheet Excel .xlsx)', () => {
   it('builds a valid RTL multi-sheet .xlsx workbook containing all firm activity sections and supports date filtering', async () => {

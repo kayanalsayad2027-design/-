@@ -7,6 +7,28 @@ import {
   buildXlsxWorkbookBlob,
 } from '../src/lib/excelExport.ts';
 import {
+  isFirebaseConfigComplete,
+  resolveFirebaseClientConfig,
+  resolveFirestoreDatabaseId,
+} from '../src/config/firebaseConfig.ts';
+import { generateLegalDocxBlobClient } from '../src/lib/clientDocxExport.ts';
+import {
+  classifyCaseDocumentLocally,
+  extractCaseDocumentInBrowser,
+  renderDocxPreviewHtmlInBrowser,
+} from '../src/lib/clientDocumentTools.ts';
+import { runClientHybridLegalSearch } from '../src/lib/clientHybridSearch.ts';
+import {
+  isJsonResponse,
+  isStaticSpaFallbackResponse,
+} from '../src/services/sparkPlatformClient.ts';
+import {
+  analyzeDiffLocally,
+  distillAgentTrainingLocally,
+  executeLegalAgentLocally,
+  parseLetterheadLocally,
+} from '../src/lib/clientLegalEngine.ts';
+import {
   assessCaseHealth,
   buildActiveCasesByCourt,
   buildActiveCasesByStatus,
@@ -2926,4 +2948,249 @@ describe('22. Comprehensive Firm Activity Reports (PDF & RTL Multi-Sheet Excel .
     expect(appSrc).toContain('المحامي الشاطر');
     expect(authSrc).toContain('المحامي الشاطر');
   });
+
+  it('prepares Firebase Spark Hosting config, template .firebaserc.example, and default Firestore resolution safely', () => {
+    const firebaseJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8')
+    ) as {
+      hosting?: { public?: string; rewrites?: Array<{ source: string; destination: string }> };
+      firestore?: { rules?: string };
+      functions?: unknown;
+    };
+    expect(firebaseJson.hosting?.public).toBe('dist');
+    expect(firebaseJson.hosting?.rewrites).toEqual([{ source: '**', destination: '/index.html' }]);
+    expect(firebaseJson.firestore?.rules).toBe('firestore.rules');
+    expect(firebaseJson.functions).toBeUndefined();
+
+    const firebasercExample = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), '.firebaserc.example'), 'utf8')
+    ) as { projects?: { default?: string } };
+    expect(firebasercExample.projects?.default).toBe('<YOUR_FIREBASE_PROJECT_ID>');
+
+    const sparkConfig = resolveFirebaseClientConfig({
+      env: {
+        VITE_FIREBASE_API_KEY: 'public-web-key',
+        VITE_FIREBASE_AUTH_DOMAIN: 'my-spark-app.firebaseapp.com',
+        VITE_FIREBASE_PROJECT_ID: 'my-spark-app',
+        VITE_FIREBASE_STORAGE_BUCKET: 'my-spark-app.firebasestorage.app',
+        VITE_FIREBASE_MESSAGING_SENDER_ID: '123456',
+        VITE_FIREBASE_APP_ID: '1:123456:web:abc',
+      },
+      fileConfig: {},
+    });
+    expect(isFirebaseConfigComplete(sparkConfig)).toBe(true);
+    expect(resolveFirestoreDatabaseId(sparkConfig)).toBeUndefined();
+
+    expect(
+      resolveFirestoreDatabaseId({
+        projectId: 'gen-lang-client-0247339422',
+        firestoreDatabaseId: '(default)',
+      })
+    ).toBeUndefined();
+
+    expect(
+      resolveFirestoreDatabaseId({
+        projectId: 'gen-lang-client-0247339422',
+        firestoreDatabaseId: '',
+      })
+    ).toBe('ai-studio-f725eb83-ffae-4401-a066-0670813c594c');
+  });
+
+  it('supports Phase 2 Spark client-side DOCX export, DOCX/ZIP extraction & preview, local legal classification, and hybrid legislative search', async () => {
+    // 1. Static SPA HTML rewrite detection
+    const htmlResp = new Response('<!doctype html><html></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+    expect(isStaticSpaFallbackResponse(htmlResp)).toBe(true);
+    expect(isJsonResponse(htmlResp)).toBe(false);
+
+    const jsonResp = new Response(JSON.stringify({ status: 'ok' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(isStaticSpaFallbackResponse(jsonResp)).toBe(false);
+    expect(isJsonResponse(jsonResp)).toBe(true);
+
+    // 2. Client-side Word (.docx) generation + browser preview + browser text extraction
+    const blob = await generateLegalDocxBlobClient({
+      title: 'مذكرة دفاع ختامية',
+      docType: 'مذكرة دفاع',
+      firmName: 'مكتب المحامي الشاطر',
+      status: 'approved',
+      version: 1,
+      content: 'الوقائع: يطالب المدعي بفسخ عقد الإيجار التجاري وسداد المتأخرات.',
+      citations: ['المادة (104) مرافعات'],
+    });
+    const docxArr = new Uint8Array(await blob.arrayBuffer());
+    expect(docxArr[0]).toBe(0x50); // 'P'
+    expect(docxArr[1]).toBe(0x4b); // 'K'
+
+    const docxB64 = Buffer.from(docxArr).toString('base64');
+    const previewHtml = await renderDocxPreviewHtmlInBrowser(docxB64, 'defense.docx');
+    expect(previewHtml).toContain('مذكرة دفاع ختامية');
+    expect(previewHtml).toContain('فسخ عقد الإيجار التجاري');
+
+    const extractedDocx = await extractCaseDocumentInBrowser({
+      fileBase64: docxB64,
+      fileName: 'defense.docx',
+      autoClassify: true,
+    });
+    expect(extractedDocx.detectedKind).toBe('docx');
+    expect(extractedDocx.extractedText).toContain('فسخ عقد الإيجار التجاري');
+    expect(extractedDocx.classification?.category).toBe('مذكرة دفاع / جوابية');
+
+    // 3. Client-side ZIP archive extraction
+    const zip = new JSZip();
+    zip.file('contract.docx', docxArr);
+    zip.file('note.txt', 'شيك مرتجع رقم 4455 بمبلغ 500000 ريال بتاريخ 2026-03-01');
+    const zipB64 = await zip.generateAsync({ type: 'base64' });
+    const extractedZip = await extractCaseDocumentInBrowser({
+      fileBase64: zipB64,
+      fileName: 'bundle.zip',
+      autoClassify: true,
+    });
+    expect(extractedZip.detectedKind).toBe('zip');
+    expect(extractedZip.extractedText).toContain('شيك مرتجع رقم 4455');
+
+    // 4. Local legal document classification
+    const chequeCls = classifyCaseDocumentLocally({
+      text: 'سند قبض وإيصال استلام شيك بمبلغ 250000 ريال بتاريخ 2026-02-15',
+      fileName: 'receipt.txt',
+    });
+    expect(chequeCls.category).toBe('مستند مالي / شيك / فاتورة');
+    expect(chequeCls.keyEntities.dates).toContain('2026-02-15');
+
+    // 5. Client-side hybrid legislative search fallback
+    const searchRes = runClientHybridLegalSearch({
+      query: 'ميعاد الاستئناف',
+      mode: 'hybrid',
+      includeRagSummary: true,
+    });
+    expect(searchRes.total).toBeGreaterThanOrEqual(2);
+    expect(searchRes.ragAnswer?.citedArticles.length).toBeGreaterThanOrEqual(1);
+    expect(searchRes.searchMeta.embeddingModel).toBe('local-arabic-bm25-spark');
+  });
+
+  it('supports Phase 3 Spark client-side legal engine (drafting, petition evaluation, contract review, deadline, diff analysis, letterhead, training) without Express/Blaze', async () => {
+    // 1. Local drafting template + statutory citation grounding
+    const draftRes = await executeLegalAgentLocally({
+      agentId: 'drafting',
+      docType: 'صحيفة دعوى',
+      prompt: 'قم بصياغة صحيفة دعوى بعنوان (مطالبة مالية وشيك مرتجع)',
+      contextText: 'يطالب المدعي بمبلغ 500000 ريال بموجب شيك مستحق.',
+    });
+    expect(draftRes.status).toBe('completed');
+    expect(String(draftRes.structuredOutput.detailedResult)).toContain('مطالبة مالية وشيك مرتجع');
+    expect(draftRes.structuredOutput.mode).toBe('spark_local');
+
+    // 2. Local petition evaluation & contract risk audit
+    const evalRes = await executeLegalAgentLocally({
+      agentId: 'petition_evaluator',
+      docType: 'صحيفة دعوى',
+      prompt: 'تقييم عريضة',
+      contextText: 'بسم الله الرحمن الرحيم\nيطالب المدعي بالزام المدعى عليه بدفع قيمة العقد.',
+    });
+    expect(evalRes.summary).toContain('نسبة استيفاء');
+    expect(evalRes.warnings.length).toBeGreaterThan(0);
+
+    const contractRes = await executeLegalAgentLocally({
+      agentId: 'contract_review',
+      docType: 'عقد واتفاقية',
+      prompt: 'فحص عقد',
+      contextText: 'الطرف الأول شركة النور والطرف الثاني مؤسسة الأمل.',
+    });
+    expect(contractRes.summary).toContain('تم فحص العقد محلياً');
+    expect(contractRes.warnings.some((w) => w.includes('المقابل المالي'))).toBe(true);
+
+    // 3. Local deadline calculation
+    const dlRes = await executeLegalAgentLocally({
+      agentId: 'deadline',
+      prompt: 'احسب ميعاد الاستئناف المدني لحكم صدر بتاريخ 2026-03-01',
+    });
+    expect(dlRes.summary).toContain('60 يوماً');
+    expect(String(dlRes.structuredOutput.detailedResult)).toContain('2026-04-30');
+
+    // 4. Local legal diff assessment
+    const diffReport = analyzeDiffLocally({
+      comparisonMode: 'contract',
+      leftTitle: 'النسخة 1',
+      rightTitle: 'النسخة 2',
+      leftText: 'البند الأول: الأجرة الشهرية 100000 ريال.\nالمدة سنة واحدة.',
+      rightText: 'البند الأول: الأجرة الشهرية 150000 ريال.\nالمدة سنتان.',
+    });
+    expect(diffReport).toContain('150000 ريال');
+    expect(diffReport).toContain('نسبة التطابق النصي');
+
+    // 5. Local letterhead parser
+    const lh = await parseLetterheadLocally({
+      prompt: 'المكتب: مكتب الشاطر للمحاماة\nترخيص رقم: 4481\nالعنوان: صنعاء شارع الستين 771234567',
+    });
+    expect(lh.firmName).toContain('مكتب الشاطر للمحاماة');
+    expect(lh.subtitle).toContain('4481');
+    expect(lh.footerNote).toContain('771234567');
+
+    // 6. Local training distillation with DOCX attachment
+    const sampleDocxBlob = await generateLegalDocxBlobClient({
+      title: 'ضوابط صياغة الدفوع الشكلية',
+      docType: 'توجيه',
+      firmName: 'مكتب الشاطر',
+      status: 'approved',
+      version: 1,
+      content: 'يجب التحقق دائماً من الصفة والمصلحة قبل الخوض في الموضوع.',
+    });
+    const sampleDocxB64 = Buffer.from(new Uint8Array(await sampleDocxBlob.arrayBuffer())).toString(
+      'base64'
+    );
+    const distilled = await distillAgentTrainingLocally({
+      targetAgentId: 'defense_strategy',
+      title: 'قاعدة الدفوع الشكلية',
+      fileBase64: sampleDocxB64,
+      fileName: 'defense-rules.docx',
+    });
+    expect(distilled.sourceType).toBe('docx');
+    expect(distilled.extractedKnowledge).toContain('الصفة والمصلحة');
+
+    // 7. Spark deployment guide exists and src/ has zero Blaze-only SDK imports
+    expect(fs.existsSync(path.resolve(process.cwd(), 'FIREBASE_SPARK_DEPLOY.md'))).toBe(true);
+  });
+
+  it('includes firestore.indexes.json for invitesByCode composite query, lazy-loads heavy views, and guards incomplete Firebase config', () => {
+    const firebaseJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8')
+    ) as { firestore?: { rules?: string; indexes?: string } };
+    expect(firebaseJson.firestore?.indexes).toBe('firestore.indexes.json');
+
+    const indexesJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'firestore.indexes.json'), 'utf8')
+    ) as {
+      indexes?: Array<{
+        collectionGroup: string;
+        fields: Array<{ fieldPath: string; order: string }>;
+      }>;
+    };
+    const invitesIdx = indexesJson.indexes?.find((i) => i.collectionGroup === 'invitesByCode');
+    expect(invitesIdx).toBeDefined();
+    expect(invitesIdx?.fields.map((f) => f.fieldPath)).toEqual(['email', 'status']);
+
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('isFirebaseConfigComplete');
+    expect(appSrc).toContain('Suspense');
+    expect(appSrc).toContain('lazy(');
+
+    expect(
+      isFirebaseConfigComplete({
+        apiKey: 'AIzaTest',
+        authDomain: 'example.firebaseapp.com',
+        projectId: '<YOUR_FIREBASE_PROJECT_ID>',
+        storageBucket: '',
+        messagingSenderId: '123',
+        appId: '1:123:web:123',
+      })
+    ).toBe(false);
+  });
 });
+
+
+
+

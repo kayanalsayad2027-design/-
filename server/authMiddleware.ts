@@ -92,7 +92,10 @@ export async function verifyFirebaseIdToken(token: string): Promise<VerifiedUser
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const expectedProjectId = firebaseConfig.projectId;
+  const expectedProjectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
+    firebaseConfig.projectId;
   if (payload.aud !== expectedProjectId) {
     throw new Error('Invalid token audience');
   }

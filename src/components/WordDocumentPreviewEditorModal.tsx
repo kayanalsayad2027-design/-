@@ -29,6 +29,8 @@ import {
   type A4ZoomPreset,
 } from './DocumentLetterheadPreview.tsx';
 import { auth } from '../lib/firebase.ts';
+import { generateLegalDocxBlobClient } from '../lib/clientDocxExport.ts';
+import { isStaticSpaFallbackResponse } from '../services/sparkPlatformClient.ts';
 
 export interface WordPreviewEditorProps {
   isOpen: boolean;
@@ -218,21 +220,29 @@ export const WordDocumentPreviewEditorModal: React.FC<WordPreviewEditorProps> = 
         citations,
       };
 
-      const resp = await fetch('/api/export/docx', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      });
+      let blob: Blob | null = null;
+      try {
+        const resp = await fetch('/api/export/docx', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
 
-      if (!resp.ok) {
-        const errJson = await resp.json().catch(() => ({}));
-        throw new Error(errJson.error || 'تعذر تصدير ملف Word (.docx).');
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && !isStaticSpaFallbackResponse(resp) && ct.includes('wordprocessingml')) {
+          blob = await resp.blob();
+        }
+      } catch {
+        // Fallback to local browser DOCX generator on Firebase Spark static hosting or offline
       }
 
-      const blob = await resp.blob();
+      if (!blob) {
+        blob = await generateLegalDocxBlobClient(payload);
+      }
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

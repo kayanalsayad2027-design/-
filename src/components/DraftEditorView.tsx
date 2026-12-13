@@ -32,6 +32,14 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
 import {
+  executeLegalAgentLocally,
+  parseLetterheadLocally,
+} from '../lib/clientLegalEngine.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
+import {
   buildLegalDraftPrintHtml,
   compressLogoImageFile,
   estimateA4PageCount,
@@ -645,35 +653,54 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
     setLhAiFeedback('');
     try {
       const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/letterhead/parse', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          prompt: lhAiPrompt.trim(),
-          fileBase64: lhAiFileBase64 || undefined,
-          fileMimeType: lhAiFileMime || undefined,
-          fileName: lhAiFileName || undefined,
-          currentSettings: {
-            firmName: lhFirmName,
-            subtitle: lhSubtitle,
-            stampText: lhStampText,
-            footerNote: lhFooterNote,
-          },
-        }),
-      });
-      const data = (await resp.json()) as {
+      let data: {
         firmName?: string;
         subtitle?: string;
         stampText?: string;
         footerNote?: string;
         summary?: string;
-        error?: string;
       };
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر تحليل المدخلات لتحديث الترويسة.');
+      try {
+        data = await postApiJson<{
+          firmName?: string;
+          subtitle?: string;
+          stampText?: string;
+          footerNote?: string;
+          summary?: string;
+        }>(
+          '/api/letterhead/parse',
+          {
+            prompt: lhAiPrompt.trim(),
+            fileBase64: lhAiFileBase64 || undefined,
+            fileMimeType: lhAiFileMime || undefined,
+            fileName: lhAiFileName || undefined,
+            currentSettings: {
+              firmName: lhFirmName,
+              subtitle: lhSubtitle,
+              stampText: lhStampText,
+              footerNote: lhFooterNote,
+            },
+          },
+          token,
+          'تعذر تحليل المدخلات لتحديث الترويسة.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = await parseLetterheadLocally({
+            prompt: lhAiPrompt.trim(),
+            fileBase64: lhAiFileBase64 || undefined,
+            fileMimeType: lhAiFileMime || undefined,
+            fileName: lhAiFileName || undefined,
+            currentSettings: {
+              firmName: lhFirmName,
+              subtitle: lhSubtitle,
+              stampText: lhStampText,
+              footerNote: lhFooterNote,
+            },
+          });
+        } else {
+          throw apiErr;
+        }
       }
       if (data.firmName) setLhFirmName(data.firmName);
       if (data.subtitle) setLhSubtitle(data.subtitle);
@@ -1093,25 +1120,41 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
     try {
       const token = await auth.currentUser?.getIdToken();
       const linkedCase = cases.find((c) => c.id === caseId);
-      const resp = await fetch('/api/agents/execute', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          agentId,
-          docType,
-          customLaws,
-          prompt:
-            agentId === 'drafting'
-              ? `قم بصياغة ${docType} بعنوان (${title}) استناداً إلى المعطيات والوقائع.`
-              : `راجع هذه المسودة (${docType}) وتحقق من سلامة الصياغة والأسانيد.`,
-          contextText: `${linkedCase ? `القضية: ${linkedCase.title} - ${linkedCase.factsSummary}\n` : ''}${content}`,
-        }),
-      });
-      const data = (await resp.json()) as AgentExecutionResponse & { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'تعذر تشغيل المساعد.');
+      const promptText =
+        agentId === 'drafting'
+          ? `قم بصياغة ${docType} بعنوان (${title}) استناداً إلى المعطيات والوقائع.`
+          : `راجع هذه المسودة (${docType}) وتحقق من سلامة الصياغة والأسانيد.`;
+      const contextPayload = `${linkedCase ? `القضية: ${linkedCase.title} - ${linkedCase.factsSummary}\n` : ''}${content}`;
+
+      let data: AgentExecutionResponse;
+      let usedSparkLocal = false;
+      try {
+        data = await postApiJson<AgentExecutionResponse>(
+          '/api/agents/execute',
+          {
+            agentId,
+            docType,
+            customLaws,
+            prompt: promptText,
+            contextText: contextPayload,
+          },
+          token,
+          'تعذر تشغيل المساعد.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = await executeLegalAgentLocally({
+            agentId,
+            docType,
+            customLaws,
+            prompt: promptText,
+            contextText: contextPayload,
+          });
+          usedSparkLocal = true;
+        } else {
+          throw apiErr;
+        }
+      }
       const detailed = String(data.structuredOutput?.detailedResult || data.summary || '');
       if (data.citations && data.citations.length > 0) {
         const mapped = data.citations.map(
@@ -1124,10 +1167,18 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
         setContent(detailed);
         setStatus('draft');
         setReviewReport(null);
-        setMsg('تم توليد مسودة بمساعدة وكيل الصياغة مع إرفاق الأسانيد المسترجعة. يرجى مراجعتها قبل الاعتماد.');
+        setMsg(
+          usedSparkLocal
+            ? 'تم إنشاء مسودة أولية مهيكلة عبر القوالب التشريعية المحلية (وضع Spark المجاني) مع إرفاق الأسانيد المسترجعة.'
+            : 'تم توليد مسودة بمساعدة وكيل الصياغة مع إرفاق الأسانيد المسترجعة. يرجى مراجعتها قبل الاعتماد.'
+        );
       } else {
         setReviewReport(data);
-        setMsg('اكتمل فحص وتدقيق المسودة عبر وكيل المراجعة القانونية.');
+        setMsg(
+          usedSparkLocal
+            ? 'اكتمل التدقيق المنهجي المحلي للمسودة وربط المواد القانونية (وضع Spark المجاني).'
+            : 'اكتمل فحص وتدقيق المسودة عبر وكيل المراجعة القانونية.'
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تشغيل المساعد الذكي.');
@@ -1154,24 +1205,40 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
           isActive: t.isActive,
         }));
 
-      const resp = await fetch('/api/agents/execute', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          agentId: 'petition_evaluator',
-          docType,
-          customLaws,
-          trainingInstructions: activeTrainingPayload,
-          prompt: `قم بتقييم هذه العريضة القضائية (${docType}) المعنونة (${title}) وفقاً للقانون وقانون المرافعات والتنفيذ المدني اليمني، مع فحص استيفاء الشروط الشكلية والموضوعية ورصد أي ثغرات أو مخاطر، وتقديم الصياغة المعدلة المقترحة للتطوير.`,
-          contextText: `${linkedCase ? `القضية: ${linkedCase.title} - ${linkedCase.factsSummary}\n` : ''}${content}`,
-        }),
-      });
+      const promptText = `قم بتقييم هذه العريضة القضائية (${docType}) المعنونة (${title}) وفقاً للقانون وقانون المرافعات والتنفيذ المدني اليمني، مع فحص استيفاء الشروط الشكلية والموضوعية ورصد أي ثغرات أو مخاطر، وتقديم الصياغة المعدلة المقترحة للتطوير.`;
+      const contextPayload = `${linkedCase ? `القضية: ${linkedCase.title} - ${linkedCase.factsSummary}\n` : ''}${content}`;
 
-      const data = (await resp.json()) as AgentExecutionResponse & { error?: string };
-      if (!resp.ok) throw new Error(data.error || 'تعذر تشغيل وكيل مقيم العرائض.');
+      let data: AgentExecutionResponse;
+      let usedSparkLocal = false;
+      try {
+        data = await postApiJson<AgentExecutionResponse>(
+          '/api/agents/execute',
+          {
+            agentId: 'petition_evaluator',
+            docType,
+            customLaws,
+            trainingInstructions: activeTrainingPayload,
+            prompt: promptText,
+            contextText: contextPayload,
+          },
+          token,
+          'تعذر تشغيل وكيل مقيم العرائض.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = await executeLegalAgentLocally({
+            agentId: 'petition_evaluator',
+            docType,
+            customLaws,
+            trainingInstructions: activeTrainingPayload,
+            prompt: promptText,
+            contextText: contextPayload,
+          });
+          usedSparkLocal = true;
+        } else {
+          throw apiErr;
+        }
+      }
 
       setEvaluatorReport(data);
 
@@ -1183,7 +1250,11 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
         setCitations((prev) => Array.from(new Set([...prev, ...mapped])).slice(0, 20));
       }
 
-      setMsg('اكتمل تقييم العريضة بنجاح عبر وكيل مقيم العرائض مع إبداء الملاحظات والتعديلات المقترحة.');
+      setMsg(
+        usedSparkLocal
+          ? 'اكتمل التقييم الشكلي والموضوعي للعريضة محلياً وفق المادة (104) مرافعات (وضع Spark المجاني).'
+          : 'اكتمل تقييم العريضة بنجاح عبر وكيل مقيم العرائض مع إبداء الملاحظات والتعديلات المقترحة.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تقييم العريضة.');
     } finally {

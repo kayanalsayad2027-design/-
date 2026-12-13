@@ -28,6 +28,11 @@ import {
   Eye,
 } from 'lucide-react';
 import { auth, getGoogleCalendarAccessToken } from '../lib/firebase.ts';
+import { extractCaseDocumentInBrowser } from '../lib/clientDocumentTools.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import { createGoogleCalendarEvent } from '../services/googleCalendarService.ts';
 import { CaseDocumentsPanel } from './CaseDocumentsPanel.tsx';
 import { EvidenceBundleModal } from './EvidenceBundleModal.tsx';
@@ -594,44 +599,60 @@ export const CasesView: React.FC<CasesViewProps> = ({
       let finalCategory = item.category || CASE_DOCUMENT_CATEGORIES[9];
       let finalTitle = item.title.trim() || item.file.name;
 
-      if (token) {
-        try {
-          const resp = await fetch('/api/cases/extract-document', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
+      try {
+        const data = token
+          ? await postApiJson<{
+              extractedText?: string;
+              classification?: { category?: string; suggestedTitle?: string };
+            }>(
+              '/api/cases/extract-document',
+              {
+                fileBase64: prepared.base64,
+                fileMimeType: prepared.mimeType,
+                fileName: item.file.name,
+                autoClassify: true,
+                caseType: targetCaseType,
+                court: targetCourt,
+              },
+              token
+            )
+          : await extractCaseDocumentInBrowser({
               fileBase64: prepared.base64,
               fileMimeType: prepared.mimeType,
               fileName: item.file.name,
               autoClassify: true,
-              caseType: targetCaseType,
-              court: targetCourt,
-            }),
-          });
-          if (resp.ok) {
-            const data = (await resp.json()) as {
-              extractedText?: string;
-              classification?: { category?: string; suggestedTitle?: string };
-            };
-            extractedText = String(data.extractedText || '').trim();
+            });
+
+        extractedText = String(data.extractedText || '').trim();
+        if (
+          data.classification?.category &&
+          finalCategory === CASE_DOCUMENT_CATEGORIES[9]
+        ) {
+          finalCategory = data.classification.category;
+        }
+        if (
+          data.classification?.suggestedTitle &&
+          finalTitle === item.file.name.replace(/\.[^.]+$/, '')
+        ) {
+          finalTitle = data.classification.suggestedTitle;
+        }
+      } catch (err) {
+        if (err instanceof SparkStaticBackendUnavailableError) {
+          const localRes = await extractCaseDocumentInBrowser({
+            fileBase64: prepared.base64,
+            fileMimeType: prepared.mimeType,
+            fileName: item.file.name,
+            autoClassify: true,
+          }).catch(() => null);
+          if (localRes) {
+            extractedText = localRes.extractedText.trim();
             if (
-              data.classification?.category &&
+              localRes.classification?.category &&
               finalCategory === CASE_DOCUMENT_CATEGORIES[9]
             ) {
-              finalCategory = data.classification.category;
-            }
-            if (
-              data.classification?.suggestedTitle &&
-              finalTitle === item.file.name.replace(/\.[^.]+$/, '')
-            ) {
-              finalTitle = data.classification.suggestedTitle;
+              finalCategory = localRes.classification.category;
             }
           }
-        } catch {
-          // Proceed with saving the original binary attachment even if AI OCR fails
         }
       }
 

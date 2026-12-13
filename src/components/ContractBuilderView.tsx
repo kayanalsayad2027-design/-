@@ -16,7 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
+import { executeLegalAgentLocally } from '../lib/clientLegalEngine.ts';
 import { logAgentExecution, saveLegalDraft } from '../services/firmService.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import {
   buildLegalDraftPrintHtml,
   printOfficialHtmlDocument,
@@ -251,25 +256,36 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
         isActive: t.isActive,
       }));
 
-      const resp = await fetch('/api/agents/execute', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          agentId: 'contract_review',
-          docType: 'عقد واتفاقية',
-          customLaws,
-          trainingInstructions: trainingPayload,
-          prompt: `افحص هذا العقد (${CATEGORY_LABELS_AR[category]}) المعنون (${contractTitle}) وفق القانون المدني والتجاري اليمني، وحدد أي ثغرات أو مخاطر تعاقدية واقترح بنود حماية إضافية أو صياغة بديلة متوازنة للطرفين.`,
-          contextText: effectiveContractText,
-        }),
-      });
-
-      const data = (await resp.json()) as AgentExecutionResponse & { error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر تشغيل وكيل مراجعة العقود.');
+      let data: AgentExecutionResponse;
+      let usedSparkLocal = false;
+      try {
+        data = await postApiJson<AgentExecutionResponse>(
+          '/api/agents/execute',
+          {
+            agentId: 'contract_review',
+            docType: 'عقد واتفاقية',
+            customLaws,
+            trainingInstructions: trainingPayload,
+            prompt: `افحص هذا العقد (${CATEGORY_LABELS_AR[category]}) المعنون (${contractTitle}) وفق القانون المدني والتجاري اليمني، وحدد أي ثغرات أو مخاطر تعاقدية واقترح بنود حماية إضافية أو صياغة بديلة متوازنة للطرفين.`,
+            contextText: effectiveContractText,
+          },
+          token,
+          'تعذر تشغيل وكيل مراجعة العقود.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = await executeLegalAgentLocally({
+            agentId: 'contract_review',
+            docType: 'عقد واتفاقية',
+            customLaws,
+            trainingInstructions: trainingPayload,
+            prompt: `افحص هذا العقد (${CATEGORY_LABELS_AR[category]}) المعنون (${contractTitle}) وفق القانون المدني والتجاري اليمني.`,
+            contextText: effectiveContractText,
+          });
+          usedSparkLocal = true;
+        } else {
+          throw apiErr;
+        }
       }
 
       setAiReviewResult(data);
@@ -282,7 +298,11 @@ export const ContractBuilderView: React.FC<ContractBuilderViewProps> = ({
       }).catch(() => {
         // Non-blocking audit log failure
       });
-      setMsg('اكتمل فحص العقد عبر وكيل مراجعة العقود بالاستناد إلى التشريعات اليمنية وتوجيهات المكتب.');
+      setMsg(
+        usedSparkLocal
+          ? 'تم فحص العقد محلياً عبر قواعد العقود اليمنية (وضع Firebase Spark المجاني).'
+          : 'اكتمل فحص العقد عبر وكيل مراجعة العقود بالاستناد إلى التشريعات اليمنية وتوجيهات المكتب.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'حدث خطأ أثناء فحص العقد بالذكاء الاصطناعي.');
     } finally {

@@ -29,6 +29,7 @@ import {
   WORKSPACE_PREFS_STORAGE_KEY,
 } from '../lib/uiPreferences.tsx';
 import { sha256Hex, updateUserProfile } from '../services/firmService.ts';
+import { probeExpressBackend } from '../services/sparkPlatformClient.ts';
 import type { NavTab } from './DashboardView.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { FirmDatabaseBackupModal } from './FirmDatabaseBackupModal.tsx';
@@ -293,30 +294,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleCheckServerHealth = async () => {
     clearFeedback();
     setCheckingHealth(true);
-    const t0 = performance.now();
     try {
-      const resp = await fetch('/api/health');
-      const latencyMs = Math.round(performance.now() - t0);
-      if (resp.ok) {
+      const probe = await probeExpressBackend(true);
+      if (probe.available) {
         setServerHealthStatus({
           checked: true,
           ok: true,
-          latencyMs,
+          latencyMs: probe.latencyMs,
           message: 'الخادم الخلفي وخدمات الوكلاء تعمل بشكل طبيعي.',
         });
       } else {
         setServerHealthStatus({
           checked: true,
-          ok: false,
-          latencyMs,
-          message: `استجاب الخادم برمز حالة ${resp.status}.`,
+          ok: true,
+          latencyMs: probe.latencyMs,
+          message:
+            'العمل بوضع Firebase Spark المجاني المستقل: قاعدة Firestore والمصادقة وتصدير Word/Excel/PDF والبحث التشريعي تعمل مباشرة من المتصفح دون خادم خلفي.',
         });
       }
     } catch {
       setServerHealthStatus({
         checked: true,
         ok: false,
-        message: 'تعذر الوصول إلى الخادم الخلفي. تحقق من اتصالك بالإنترنت.',
+        message: 'تعذر التحقق من حالة الخادم حالياً.',
       });
     } finally {
       setCheckingHealth(false);

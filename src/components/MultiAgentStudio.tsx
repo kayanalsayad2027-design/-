@@ -21,12 +21,17 @@ import {
   Printer,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
+import { executeLegalAgentLocally } from '../lib/clientLegalEngine.ts';
 import {
   buildDocumentA4BodyHtml,
   printOfficialHtmlDocument,
   resolveFirmLetterhead,
 } from '../lib/letterhead.ts';
 import { listAgentLogs, loadCaseBundle, logAgentExecution } from '../services/firmService.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import { AgentTrainingPanel } from './AgentTrainingPanel.tsx';
 import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
@@ -369,26 +374,38 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
     includeFile?: boolean;
   }): Promise<AgentExecutionResponse> => {
     const token = await auth.currentUser?.getIdToken();
-    const resp = await fetch('/api/agents/execute', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        agentId: params.agentId,
-        prompt: params.agentPrompt,
-        contextText: params.agentContext,
-        customLaws,
-        trainingInstructions: activeTrainingPayload,
-        fileBase64: params.includeFile && fileBase64 ? fileBase64 : undefined,
-        fileMimeType: params.includeFile && fileMimeType ? fileMimeType : undefined,
-        fileName: params.includeFile && fileName ? fileName : undefined,
-      }),
-    });
-    const data = (await resp.json()) as AgentExecutionResponse & { error?: string };
-    if (!resp.ok) {
-      throw new Error(data.error || 'تعذر تنفيذ الوكيل الذكي.');
+    let data: AgentExecutionResponse;
+    try {
+      data = await postApiJson<AgentExecutionResponse>(
+        '/api/agents/execute',
+        {
+          agentId: params.agentId,
+          prompt: params.agentPrompt,
+          contextText: params.agentContext,
+          customLaws,
+          trainingInstructions: activeTrainingPayload,
+          fileBase64: params.includeFile && fileBase64 ? fileBase64 : undefined,
+          fileMimeType: params.includeFile && fileMimeType ? fileMimeType : undefined,
+          fileName: params.includeFile && fileName ? fileName : undefined,
+        },
+        token,
+        'تعذر تنفيذ الوكيل الذكي.'
+      );
+    } catch (apiErr) {
+      if (apiErr instanceof SparkStaticBackendUnavailableError) {
+        data = await executeLegalAgentLocally({
+          agentId: params.agentId,
+          prompt: params.agentPrompt,
+          contextText: params.agentContext,
+          customLaws,
+          trainingInstructions: activeTrainingPayload,
+          fileBase64: params.includeFile && fileBase64 ? fileBase64 : undefined,
+          fileMimeType: params.includeFile && fileMimeType ? fileMimeType : undefined,
+          fileName: params.includeFile && fileName ? fileName : undefined,
+        });
+      } else {
+        throw apiErr;
+      }
     }
     await logAgentExecution(firmId, {
       agentName: params.agentId,
@@ -396,6 +413,8 @@ export const MultiAgentStudio: React.FC<MultiAgentStudioProps> = ({
       outputSummary: data.summary.slice(0, 500),
       status: 'completed',
       actorUid: currentMember.uid,
+    }).catch(() => {
+      // Non-blocking audit log
     });
     return data;
   };

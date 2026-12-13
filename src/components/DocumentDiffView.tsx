@@ -12,8 +12,15 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
+import { readFileAsBase64 } from '../lib/caseAttachments.ts';
+import { extractCaseDocumentInBrowser } from '../lib/clientDocumentTools.ts';
+import { analyzeDiffLocally } from '../lib/clientLegalEngine.ts';
 import { resolveFirmLetterhead } from '../lib/letterhead.ts';
 import { buildDiffReportWordData, buildSmartDiff } from '../lib/smartDiff.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import type { AgentTrainingEntry, Firm, LegalDraft } from '../types/legal.ts';
 import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 
@@ -75,26 +82,37 @@ export const DocumentDiffView: React.FC<DocumentDiffViewProps> = ({
     setError(null);
     setUploadingSide(side);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) throw new Error('يرجى تسجيل الدخول لاستخراج نص الملف.');
+      const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const prepared = await readFileAsBase64(file);
 
-      const formData = new FormData();
-      formData.append('file', file);
-
-      const res = await fetch('/api/cases/extract-document', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-        body: formData,
-      });
-
-      const json = (await res.json()) as { extractedText?: string; error?: string };
-      if (!res.ok) {
-        throw new Error(json.error || 'تعذر استخراج النص من الملف.');
+      let text = '';
+      try {
+        const json = await postApiJson<{ extractedText?: string }>(
+          '/api/cases/extract-document',
+          {
+            fileBase64: prepared.base64,
+            fileMimeType: prepared.mimeType,
+            fileName: file.name,
+            autoClassify: false,
+          },
+          token,
+          'تعذر استخراج النص من الملف.'
+        );
+        text = json.extractedText || '';
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          const localRes = await extractCaseDocumentInBrowser({
+            fileBase64: prepared.base64,
+            fileMimeType: prepared.mimeType,
+            fileName: file.name,
+            autoClassify: false,
+          });
+          text = localRes.extractedText;
+        } else {
+          throw apiErr;
+        }
       }
 
-      const text = json.extractedText || '';
       if (side === 'left') {
         setLeftTitle(file.name);
         setLeftText(text);
@@ -150,34 +168,41 @@ export const DocumentDiffView: React.FC<DocumentDiffViewProps> = ({
         .map((t) => `${t.title}: ${t.promptInstruction || t.extractedKnowledge}`)
         .join('\n');
 
-      const res = await fetch('/api/agents/execute', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          agentId: targetAgent,
-          prompt,
-          firmTrainingContext: activeTrainings || undefined,
-        }),
-      });
+      try {
+        const json = await postApiJson<{
+          summary?: string;
+          structuredOutput?: Record<string, unknown>;
+        }>(
+          '/api/agents/execute',
+          {
+            agentId: targetAgent,
+            prompt,
+            firmTrainingContext: activeTrainings || undefined,
+          },
+          token,
+          'تعذر إتمام التحليل الذكي.'
+        );
 
-      const json = (await res.json()) as {
-        summary?: string;
-        structuredOutput?: Record<string, unknown>;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(json.error || 'تعذر إتمام التحليل الذكي.');
+        const details = json.structuredOutput?.detailedResult || json.structuredOutput?.analysis || '';
+        const combined = [json.summary || '', typeof details === 'string' ? details : '']
+          .filter(Boolean)
+          .join('\n\n');
+        setAiAnalysis(combined || 'اكتمل التحليل بنجاح.');
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          setAiAnalysis(
+            analyzeDiffLocally({
+              comparisonMode,
+              leftTitle,
+              rightTitle,
+              leftText,
+              rightText,
+            })
+          );
+        } else {
+          throw apiErr;
+        }
       }
-
-      const details = json.structuredOutput?.detailedResult || json.structuredOutput?.analysis || '';
-      const combined = [json.summary || '', typeof details === 'string' ? details : '']
-        .filter(Boolean)
-        .join('\n\n');
-      setAiAnalysis(combined || 'اكتمل التحليل بنجاح.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحليل الفروقات بالذكاء الاصطناعي.');
     } finally {

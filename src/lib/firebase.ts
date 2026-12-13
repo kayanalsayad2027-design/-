@@ -11,15 +11,21 @@ import {
   type Auth,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  isFirebaseConfigComplete,
+  resolveFirebaseClientConfig,
+  resolveFirestoreDatabaseId,
+} from '../config/firebaseConfig.ts';
 
-const app = initializeApp(firebaseConfig);
+export const firebaseClientConfig = resolveFirebaseClientConfig();
 
-const configuredDatabaseId =
-  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
-  'ai-studio-f725eb83-ffae-4401-a066-0670813c594c';
+const app = initializeApp(firebaseClientConfig);
 
-export const db = getFirestore(app, configuredDatabaseId);
+export const activeFirestoreDatabaseId = resolveFirestoreDatabaseId(firebaseClientConfig);
+
+export const db = activeFirestoreDatabaseId
+  ? getFirestore(app, activeFirestoreDatabaseId)
+  : getFirestore(app);
 
 let authInstance: Auth;
 try {
@@ -132,6 +138,9 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (!isFirebaseConfigComplete(firebaseClientConfig)) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;

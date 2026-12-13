@@ -23,6 +23,15 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
 import {
+  classifyCaseDocumentLocally,
+  extractCaseDocumentInBrowser,
+  renderDocxPreviewHtmlInBrowser,
+} from '../lib/clientDocumentTools.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
+import {
   ATTACHMENT_TYPE_LABELS_AR,
   base64ToBlob,
   detectAttachmentType,
@@ -268,34 +277,38 @@ export const CaseDocumentsPanel: React.FC<CaseDocumentsPanelProps> = ({
     fileMimeType: string;
     fileName: string;
   }) => {
-    const token = await auth.currentUser?.getIdToken();
-    const resp = await fetch('/api/cases/extract-document', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        fileBase64: payload.fileBase64,
-        fileMimeType: payload.fileMimeType,
-        fileName: payload.fileName,
-        autoClassify: true,
-        caseType: selectedCase.caseType,
-        court: selectedCase.court,
-      }),
-    });
-    const data = (await resp.json()) as {
-      extractedText?: string;
-      detectedKind?: string;
-      filesProcessed?: string[];
-      classification?: CaseDocumentAiAnalysis;
-      classificationError?: string;
-      error?: string;
-    };
-    if (!resp.ok) {
-      throw new Error(data.error || 'تعذر استخراج محتوى المستند.');
+    const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+    try {
+      return await postApiJson<{
+        extractedText?: string;
+        detectedKind?: string;
+        filesProcessed?: string[];
+        classification?: CaseDocumentAiAnalysis;
+        classificationError?: string;
+      }>(
+        '/api/cases/extract-document',
+        {
+          fileBase64: payload.fileBase64,
+          fileMimeType: payload.fileMimeType,
+          fileName: payload.fileName,
+          autoClassify: true,
+          caseType: selectedCase.caseType,
+          court: selectedCase.court,
+        },
+        token,
+        'تعذر استخراج محتوى المستند.'
+      );
+    } catch (err) {
+      if (err instanceof SparkStaticBackendUnavailableError) {
+        return await extractCaseDocumentInBrowser({
+          fileBase64: payload.fileBase64,
+          fileMimeType: payload.fileMimeType,
+          fileName: payload.fileName,
+          autoClassify: true,
+        });
+      }
+      throw err;
     }
-    return data;
   };
 
   const callClassifyEndpoint = async (payload: {
@@ -303,47 +316,49 @@ export const CaseDocumentsPanel: React.FC<CaseDocumentsPanelProps> = ({
     title?: string;
     fileName?: string;
   }): Promise<CaseDocumentAiAnalysis> => {
-    const token = await auth.currentUser?.getIdToken();
-    const resp = await fetch('/api/cases/classify-document', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        ...payload,
-        caseType: selectedCase.caseType,
-        court: selectedCase.court,
-      }),
-    });
-    const data = (await resp.json()) as {
-      classification?: CaseDocumentAiAnalysis;
-      error?: string;
-    };
-    if (!resp.ok || !data.classification) {
-      throw new Error(data.error || 'تعذر تصنيف المستند بالذكاء الاصطناعي.');
+    const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+    try {
+      const data = await postApiJson<{ classification?: CaseDocumentAiAnalysis }>(
+        '/api/cases/classify-document',
+        {
+          ...payload,
+          caseType: selectedCase.caseType,
+          court: selectedCase.court,
+        },
+        token,
+        'تعذر تصنيف المستند بالذكاء الاصطناعي.'
+      );
+      if (!data.classification) {
+        throw new Error('تعذر تصنيف المستند بالذكاء الاصطناعي.');
+      }
+      return data.classification;
+    } catch (err) {
+      if (err instanceof SparkStaticBackendUnavailableError) {
+        return classifyCaseDocumentLocally(payload);
+      }
+      throw err;
     }
-    return data.classification;
   };
 
   const callPreviewDocxEndpoint = async (fileBase64: string, fileName: string): Promise<string> => {
-    const token = await auth.currentUser?.getIdToken();
-    const resp = await fetch('/api/cases/preview-docx', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        fileBase64,
-        fileName,
-      }),
-    });
-    const data = (await resp.json()) as { html?: string; error?: string };
-    if (!resp.ok || typeof data.html !== 'string') {
-      throw new Error(data.error || 'تعذر تجهيز المعاينة البصرية لملف Word.');
+    const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+    try {
+      const data = await postApiJson<{ html?: string }>(
+        '/api/cases/preview-docx',
+        { fileBase64, fileName },
+        token,
+        'تعذر تجهيز المعاينة البصرية لملف Word.'
+      );
+      if (typeof data.html !== 'string') {
+        throw new Error('تعذر تجهيز المعاينة البصرية لملف Word.');
+      }
+      return data.html;
+    } catch (err) {
+      if (err instanceof SparkStaticBackendUnavailableError) {
+        return await renderDocxPreviewHtmlInBrowser(fileBase64, fileName);
+      }
+      throw err;
     }
-    return data.html;
   };
 
   const clearPendingSingleAttachment = () => {

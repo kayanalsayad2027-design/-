@@ -15,11 +15,16 @@ import {
   User,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
+import { runClientHybridLegalSearch } from '../lib/clientHybridSearch.ts';
 import {
   buildDocumentA4BodyHtml,
   printOfficialHtmlDocument,
   resolveFirmLetterhead,
 } from '../lib/letterhead.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import { WordDocumentPreviewEditorModal } from './WordDocumentPreviewEditorModal.tsx';
 import {
   deleteConsultation,
@@ -240,24 +245,28 @@ export const ConsultationsLibraryView: React.FC<ConsultationsLibraryViewProps> =
     setError('');
     setRagWarnings([]);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/library/hybrid-search', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          query: querySeed,
-          mode: 'hybrid',
-          customLaws,
-          limit: 8,
-          includeRagSummary: true,
-        }),
-      });
-      const data = (await resp.json()) as HybridSearchResponse & { error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر توليد مسودة الاستشارة عبر محرك RAG.');
+      const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const searchPayload = {
+        query: querySeed,
+        mode: 'hybrid' as const,
+        customLaws,
+        limit: 8,
+        includeRagSummary: true,
+      };
+      let data: HybridSearchResponse;
+      try {
+        data = await postApiJson<HybridSearchResponse>(
+          '/api/library/hybrid-search',
+          searchPayload,
+          token,
+          'تعذر توليد مسودة الاستشارة عبر محرك RAG.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = runClientHybridLegalSearch(searchPayload);
+        } else {
+          throw apiErr;
+        }
       }
 
       if (data.ragAnswer) {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -35,7 +35,12 @@ import {
   useCritical24hAlerts,
 } from './components/CriticalAlertsCenter.tsx';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { auth, setGoogleCalendarAccessToken } from './lib/firebase.ts';
+import {
+  auth,
+  firebaseClientConfig,
+  setGoogleCalendarAccessToken,
+} from './lib/firebase.ts';
+import { isFirebaseConfigComplete } from './config/firebaseConfig.ts';
 import {
   getFirmDetails,
   getOrCreateUserProfile,
@@ -65,28 +70,86 @@ import { AppearanceControls } from './components/AppearanceControls.tsx';
 import { UiPreferencesProvider } from './lib/uiPreferences.tsx';
 import { FirmOnboarding, MfaGate, SignInScreen } from './components/AuthAndOnboarding.tsx';
 import { DashboardView, type NavTab } from './components/DashboardView.tsx';
-import { ClientsView } from './components/ClientsView.tsx';
-import { CasesView } from './components/CasesView.tsx';
-import { CalendarDiaryView } from './components/CalendarDiaryView.tsx';
-import { LegalLibraryView } from './components/LegalLibraryView.tsx';
-import { MultiAgentStudio } from './components/MultiAgentStudio.tsx';
-import { DraftEditorView } from './components/DraftEditorView.tsx';
-import { ContractBuilderView } from './components/ContractBuilderView.tsx';
-import { ConsultationsLibraryView } from './components/ConsultationsLibraryView.tsx';
-import { FirmAdminPanel } from './components/FirmAdminPanel.tsx';
-import { SettingsView } from './components/SettingsView.tsx';
-import { HelpSupportView } from './components/HelpSupportView.tsx';
-import { JudicialPrecedentsView } from './components/JudicialPrecedentsView.tsx';
-import { FirmExpensesPanel } from './components/FirmExpensesPanel.tsx';
-import { WhatsAppRemindersPanel } from './components/WhatsAppRemindersPanel.tsx';
-import { CourtFeesCalculatorView } from './components/CourtFeesCalculatorView.tsx';
-import { ClientPortalView, PublicClientPortalPage } from './components/ClientPortalView.tsx';
-import { InteractiveDraftWizardView } from './components/InteractiveDraftWizardView.tsx';
-import { BillingAndFeesView } from './components/BillingAndFeesView.tsx';
-import { PowersOfAttorneyView } from './components/PowersOfAttorneyView.tsx';
-import { DocumentDiffView } from './components/DocumentDiffView.tsx';
-import { GlobalSearchModal } from './components/GlobalSearchModal.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+
+const ClientsView = lazy(() =>
+  import('./components/ClientsView.tsx').then((m) => ({ default: m.ClientsView }))
+);
+const CasesView = lazy(() =>
+  import('./components/CasesView.tsx').then((m) => ({ default: m.CasesView }))
+);
+const CalendarDiaryView = lazy(() =>
+  import('./components/CalendarDiaryView.tsx').then((m) => ({ default: m.CalendarDiaryView }))
+);
+const LegalLibraryView = lazy(() =>
+  import('./components/LegalLibraryView.tsx').then((m) => ({ default: m.LegalLibraryView }))
+);
+const MultiAgentStudio = lazy(() =>
+  import('./components/MultiAgentStudio.tsx').then((m) => ({ default: m.MultiAgentStudio }))
+);
+const DraftEditorView = lazy(() =>
+  import('./components/DraftEditorView.tsx').then((m) => ({ default: m.DraftEditorView }))
+);
+const ContractBuilderView = lazy(() =>
+  import('./components/ContractBuilderView.tsx').then((m) => ({ default: m.ContractBuilderView }))
+);
+const ConsultationsLibraryView = lazy(() =>
+  import('./components/ConsultationsLibraryView.tsx').then((m) => ({
+    default: m.ConsultationsLibraryView,
+  }))
+);
+const FirmAdminPanel = lazy(() =>
+  import('./components/FirmAdminPanel.tsx').then((m) => ({ default: m.FirmAdminPanel }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }))
+);
+const HelpSupportView = lazy(() =>
+  import('./components/HelpSupportView.tsx').then((m) => ({ default: m.HelpSupportView }))
+);
+const JudicialPrecedentsView = lazy(() =>
+  import('./components/JudicialPrecedentsView.tsx').then((m) => ({
+    default: m.JudicialPrecedentsView,
+  }))
+);
+const FirmExpensesPanel = lazy(() =>
+  import('./components/FirmExpensesPanel.tsx').then((m) => ({ default: m.FirmExpensesPanel }))
+);
+const WhatsAppRemindersPanel = lazy(() =>
+  import('./components/WhatsAppRemindersPanel.tsx').then((m) => ({
+    default: m.WhatsAppRemindersPanel,
+  }))
+);
+const CourtFeesCalculatorView = lazy(() =>
+  import('./components/CourtFeesCalculatorView.tsx').then((m) => ({
+    default: m.CourtFeesCalculatorView,
+  }))
+);
+const ClientPortalView = lazy(() =>
+  import('./components/ClientPortalView.tsx').then((m) => ({ default: m.ClientPortalView }))
+);
+const PublicClientPortalPage = lazy(() =>
+  import('./components/ClientPortalView.tsx').then((m) => ({ default: m.PublicClientPortalPage }))
+);
+const InteractiveDraftWizardView = lazy(() =>
+  import('./components/InteractiveDraftWizardView.tsx').then((m) => ({
+    default: m.InteractiveDraftWizardView,
+  }))
+);
+const BillingAndFeesView = lazy(() =>
+  import('./components/BillingAndFeesView.tsx').then((m) => ({ default: m.BillingAndFeesView }))
+);
+const PowersOfAttorneyView = lazy(() =>
+  import('./components/PowersOfAttorneyView.tsx').then((m) => ({
+    default: m.PowersOfAttorneyView,
+  }))
+);
+const DocumentDiffView = lazy(() =>
+  import('./components/DocumentDiffView.tsx').then((m) => ({ default: m.DocumentDiffView }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal.tsx').then((m) => ({ default: m.GlobalSearchModal }))
+);
 import {
   ROLE_LABELS_AR,
   ROLE_PERMISSIONS,
@@ -359,17 +422,61 @@ function AppWorkspace() {
     await signOut(auth);
   };
 
+  const firebaseReady = isFirebaseConfigComplete(firebaseClientConfig);
+
+  if (!firebaseReady) {
+    return (
+      <div
+        dir="rtl"
+        className="min-h-screen bg-[#F8F7F4] dark:bg-slate-950 flex items-center justify-center p-6 text-slate-900 dark:text-slate-100"
+      >
+        <div className="max-w-xl w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 space-y-4 shadow-sm">
+          <div className="flex items-center gap-3">
+            <Scale className="w-7 h-7 text-amber-700" />
+            <h1 className="text-lg font-bold">تهيئة إعدادات Firebase Spark</h1>
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            لم يتم ربط بيانات مشروع Firebase العامة بعد. انسخ ملف{' '}
+            <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-xs">
+              firebase-config.example.json
+            </code>{' '}
+            إلى{' '}
+            <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-xs">
+              firebase-applet-config.json
+            </code>{' '}
+            أو اضبط متغيرات{' '}
+            <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-xs">
+              VITE_FIREBASE_*
+            </code>{' '}
+            ثم أعد البناء والنشر على الخطة المجانية.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (portalToken) {
     return (
-      <PublicClientPortalPage
-        token={portalToken}
-        onExitPortal={() => {
-          const nextUrl = new URL(window.location.href);
-          nextUrl.searchParams.delete('portalToken');
-          window.history.replaceState({}, '', nextUrl.toString());
-          setPortalToken(null);
-        }}
-      />
+      <Suspense
+        fallback={
+          <div
+            dir="rtl"
+            className="min-h-screen bg-[#F8F7F4] dark:bg-slate-950 flex items-center justify-center text-sm text-slate-600 dark:text-slate-300"
+          >
+            جارٍ تحميل بوابة الموكل...
+          </div>
+        }
+      >
+        <PublicClientPortalPage
+          token={portalToken}
+          onExitPortal={() => {
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.delete('portalToken');
+            window.history.replaceState({}, '', nextUrl.toString());
+            setPortalToken(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -647,6 +754,13 @@ function AppWorkspace() {
             }}
           />
 
+          <Suspense
+            fallback={
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                جارٍ تحميل مساحة العمل...
+              </div>
+            }
+          >
           {activeTab === 'dashboard' && (
             <DashboardView
               firm={activeFirm}
@@ -1021,38 +1135,43 @@ function AppWorkspace() {
               }}
             />
           )}
+          </Suspense>
         </main>
 
-        <GlobalSearchModal
-          isOpen={globalSearchOpen}
-          onClose={() => setGlobalSearchOpen(false)}
-          cases={cases}
-          clients={clients}
-          drafts={drafts}
-          poas={powersOfAttorney}
-          feeAgreements={feeAgreements}
-          appointments={appointments}
-          hearings={caseSchedules.hearings}
-          customLaws={customLaws}
-          onSelectResult={(item) => {
-            if (item.caseId) {
-              setCaseHealthFilterJump('all');
-              setSelectedCaseForJump(item.caseId);
-            }
-            if (item.draftId) {
-              const found = drafts.find((d) => d.id === item.draftId);
-              if (found) {
-                setEditorSeed({
-                  title: found.title,
-                  content: found.content,
-                  caseId: found.caseId,
-                  citations: found.citations,
-                });
-              }
-            }
-            setActiveTab(item.targetTab);
-          }}
-        />
+        {globalSearchOpen && (
+          <Suspense fallback={null}>
+            <GlobalSearchModal
+              isOpen={globalSearchOpen}
+              onClose={() => setGlobalSearchOpen(false)}
+              cases={cases}
+              clients={clients}
+              drafts={drafts}
+              poas={powersOfAttorney}
+              feeAgreements={feeAgreements}
+              appointments={appointments}
+              hearings={caseSchedules.hearings}
+              customLaws={customLaws}
+              onSelectResult={(item) => {
+                if (item.caseId) {
+                  setCaseHealthFilterJump('all');
+                  setSelectedCaseForJump(item.caseId);
+                }
+                if (item.draftId) {
+                  const found = drafts.find((d) => d.id === item.draftId);
+                  if (found) {
+                    setEditorSeed({
+                      title: found.title,
+                      content: found.content,
+                      caseId: found.caseId,
+                      citations: found.citations,
+                    });
+                  }
+                }
+                setActiveTab(item.targetTab);
+              }}
+            />
+          </Suspense>
+        )}
 
         {/* Mobile Quick Actions Popup Menu */}
         {showMobileQuickMenu && (

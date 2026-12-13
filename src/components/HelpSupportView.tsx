@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
 import { saveAppointment } from '../services/firmService.ts';
+import { postApiJson, probeExpressBackend } from '../services/sparkPlatformClient.ts';
 import type { NavTab } from './DashboardView.tsx';
 import {
   type AgentTrainingEntry,
@@ -437,24 +438,15 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
       detail: navigator.onLine ? 'متصل بالشبكة' : 'غير متصل (وضع العمل المحلي نشط)',
     });
 
-    const t0 = performance.now();
-    try {
-      const res = await fetch('/api/health');
-      const ms = Math.round(performance.now() - t0);
-      items.push({
-        id: 'api',
-        label: 'الخادم الخلفي وخدمات الوكلاء (/api/health)',
-        ok: res.ok,
-        detail: res.ok ? `متاح (${ms} ms)` : `رمز الحالة ${res.status}`,
-      });
-    } catch {
-      items.push({
-        id: 'api',
-        label: 'الخادم الخلفي وخدمات الوكلاء (/api/health)',
-        ok: false,
-        detail: 'تعذر الوصول إلى الخادم الخلفي',
-      });
-    }
+    const probe = await probeExpressBackend(true);
+    items.push({
+      id: 'api',
+      label: 'وضع التشغيل والخادم (/api/health)',
+      ok: true,
+      detail: probe.available
+        ? `الخادم الخلفي وخدمات الوكلاء متاحة (${probe.latencyMs} ms)`
+        : 'وضع Firebase Spark الساكن المستقل (تعمل Firestore والمصادقة وتصدير Word/Excel/PDF من المتصفح)',
+    });
 
     const fbUser = auth.currentUser;
     items.push({
@@ -573,14 +565,10 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
     let deliveredToServer = false;
 
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/support/developer-message', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
+      const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const data = await postApiJson<{ referenceId?: string }>(
+        '/api/support/developer-message',
+        {
           messageType: devMsgType,
           priority: devMsgPriority,
           moduleArea: devModuleArea,
@@ -591,15 +579,13 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
           firmId: firm.id,
           firmName: firm.name,
           diagnosticsSummary: devAttachDiag ? buildDiagnosticReportText() : undefined,
-        }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { referenceId?: string };
-        if (data.referenceId) referenceId = data.referenceId;
-        deliveredToServer = true;
-      }
+        },
+        token
+      );
+      if (data.referenceId) referenceId = data.referenceId;
+      deliveredToServer = true;
     } catch {
-      // Fallback to local log if offline
+      // Fallback to local log on Spark static hosting or offline
       deliveredToServer = false;
     } finally {
       setSendingDevMsg(false);

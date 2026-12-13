@@ -20,10 +20,15 @@ import {
 } from 'lucide-react';
 import { YEMENI_LEGISLATION_LIBRARY } from '../data/yemeniLaws.ts';
 import { auth } from '../lib/firebase.ts';
+import { runClientHybridLegalSearch } from '../lib/clientHybridSearch.ts';
 import {
   resolveLegislationLastUpdatedDate,
   searchLegalLibrary,
 } from '../lib/searchEngine.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import {
   FONT_SIZE_CLASSES,
   LINE_SPACING_CLASSES,
@@ -211,29 +216,33 @@ export const LegalLibraryView: React.FC<LegalLibraryViewProps> = ({
     }
 
     try {
-      const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/library/hybrid-search', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          query: trimmedQuery,
-          articleNumber: articleNumber.trim(),
-          lawName: lawName.trim(),
-          legislationType: typeFilter,
-          verificationStatus: statusFilter,
-          mode: targetMode,
-          customLaws,
-          limit: 30,
-          includeRagSummary,
-        }),
-      });
+      const token = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const searchPayload = {
+        query: trimmedQuery,
+        articleNumber: articleNumber.trim(),
+        lawName: lawName.trim(),
+        legislationType: typeFilter,
+        verificationStatus: statusFilter,
+        mode: targetMode,
+        customLaws,
+        limit: 30,
+        includeRagSummary,
+      };
 
-      const data = (await resp.json()) as HybridSearchResponse & { error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر تنفيذ البحث الهجين عبر محرك RAG.');
+      let data: HybridSearchResponse;
+      try {
+        data = await postApiJson<HybridSearchResponse>(
+          '/api/library/hybrid-search',
+          searchPayload,
+          token,
+          'تعذر تنفيذ البحث الهجين عبر محرك RAG.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = runClientHybridLegalSearch(searchPayload);
+        } else {
+          throw apiErr;
+        }
       }
 
       if (requestId !== activeRequestIdRef.current) return;

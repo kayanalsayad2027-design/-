@@ -17,6 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from '../lib/firebase.ts';
+import { distillAgentTrainingLocally } from '../lib/clientLegalEngine.ts';
+import {
+  postApiJson,
+  SparkStaticBackendUnavailableError,
+} from '../services/sparkPlatformClient.ts';
 import {
   deleteAgentTraining,
   saveAgentTraining,
@@ -268,24 +273,34 @@ export const AgentTrainingPanel: React.FC<AgentTrainingPanelProps> = ({
 
     try {
       const token = await auth.currentUser?.getIdToken();
-      const resp = await fetch('/api/agents/train', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          targetAgentId,
-          title: title.trim(),
-          promptInstruction: promptInstruction.trim(),
-          fileBase64: fileBase64 || undefined,
-          fileMimeType: fileMimeType || undefined,
-          fileName: fileName || undefined,
-        }),
-      });
-      const data = (await resp.json()) as DistillResponse;
-      if (!resp.ok) {
-        throw new Error(data.error || 'تعذر استخلاص مادة التدريب.');
+      let data: DistillResponse;
+      try {
+        data = await postApiJson<DistillResponse>(
+          '/api/agents/train',
+          {
+            targetAgentId,
+            title: title.trim(),
+            promptInstruction: promptInstruction.trim(),
+            fileBase64: fileBase64 || undefined,
+            fileMimeType: fileMimeType || undefined,
+            fileName: fileName || undefined,
+          },
+          token,
+          'تعذر استخلاص مادة التدريب.'
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof SparkStaticBackendUnavailableError) {
+          data = await distillAgentTrainingLocally({
+            targetAgentId,
+            title: title.trim(),
+            promptInstruction: promptInstruction.trim(),
+            fileBase64: fileBase64 || undefined,
+            fileMimeType: fileMimeType || undefined,
+            fileName: fileName || undefined,
+          });
+        } else {
+          throw apiErr;
+        }
       }
       setSourceType(data.sourceType);
       setExtractedKnowledge(data.extractedKnowledge);

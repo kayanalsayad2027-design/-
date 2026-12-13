@@ -379,7 +379,7 @@ function AppWorkspace() {
         dir="rtl"
         className="min-h-screen bg-[#F8F7F4] dark:bg-slate-950 flex items-center justify-center text-sm text-slate-600 dark:text-slate-300"
       >
-        جارٍ تهيئة منصة المساعد القانوني اليمني...
+        جارٍ تهيئة منصة المحامي الشاطر...
       </div>
     );
   }
@@ -455,7 +455,7 @@ function AppWorkspace() {
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2.5">
           <Scale className="w-6 h-6 text-amber-800 dark:text-amber-400 shrink-0" />
           <span className="text-base font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-            المساعد القانوني اليمني
+            المحامي الشاطر
           </span>
         </div>
 
@@ -502,7 +502,7 @@ function AppWorkspace() {
           <div className="w-64 bg-white dark:bg-slate-900 h-full border-l border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between">
             <div className="space-y-4 overflow-y-auto flex-1">
               <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-                <span className="text-sm font-bold text-slate-900 dark:text-slate-100">المساعد القانوني اليمني</span>
+                <span className="text-sm font-bold text-slate-900 dark:text-slate-100">المحامي الشاطر</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}

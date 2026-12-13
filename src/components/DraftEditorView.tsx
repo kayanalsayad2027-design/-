@@ -268,7 +268,7 @@ export const DraftEditorView: React.FC<DraftEditorViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const letterheadStorageKey = `yla_letterhead_${firm.id}`;
   const defaultSubtitle = `ترخيص محاماة رقم: ${firm.licenseNumber || 'معتمد'} · مدينة ${firm.city}`;
-  const defaultFooterNote = 'جميع الحقوق محفوظة · صادر عبر منصة المساعد القانوني اليمني';
+  const defaultFooterNote = 'جميع الحقوق محفوظة · صادر عبر منصة المحامي الشاطر';
   const defaultStampText = 'ختم المكتب / توقيع المحامي';
 
   const resolvedCloudLh = useMemo(() => resolveFirmLetterhead(firm), [firm]);

@@ -97,7 +97,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({ externalError = '', 
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <Scale className="w-7 h-7 text-amber-400" />
-              <span className="text-lg font-bold tracking-tight">المساعد القانوني اليمني</span>
+              <span className="text-lg font-bold tracking-tight">المحامي الشاطر</span>
             </div>
             <h1 className="text-2xl md:text-3xl font-bold leading-snug text-balance">
               منصة العمل القانوني الذكية للمحامين ومكاتب المحاماة في الجمهورية اليمنية

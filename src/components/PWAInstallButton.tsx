@@ -64,7 +64,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                تثبيت تطبيق المساعد القانوني اليمني
+                تثبيت تطبيق المحامي الشاطر
               </h3>
               <button
                 type="button"
@@ -93,7 +93,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   <span>على أندرويد والكمبيوتر (Chrome / Edge):</span>
                 </p>
                 <p>1. اضغط على أيقونة التثبيت في شريط العنوان أو قائمة المتصفح (⋮).</p>
-                <p>2. اختر «تثبيت المساعد القانوني اليمني» (Install App).</p>
+                <p>2. اختر «تثبيت المحامي الشاطر» (Install App).</p>
               </div>
             </div>
 

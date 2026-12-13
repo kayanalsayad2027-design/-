@@ -498,7 +498,7 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
 
   const buildDiagnosticReportText = () => {
     const lines = [
-      `تقرير تشخيص منصة المساعد القانوني اليمني`,
+      `تقرير تشخيص منصة المحامي الشاطر`,
       `التاريخ: ${new Date().toISOString()}`,
       `المكتب: ${firm.name} (${firm.city})`,
       `المستخدم: ${userProfile.displayName} (${userProfile.email})`,
@@ -542,7 +542,7 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
 
   const buildDeveloperMessagePlainText = () => {
     return [
-      `رسالة موجهة إلى مطور منصة المساعد القانوني اليمني`,
+      `رسالة موجهة إلى مطور منصة المحامي الشاطر`,
       `النوع: ${DEV_MSG_TYPE_LABELS[devMsgType]}`,
       `الأولوية: ${devMsgPriority === 'urgent' ? 'عاجلة' : devMsgPriority === 'high' ? 'عالية' : 'عادية'}`,
       `القسم المرتبط: ${devModuleArea}`,
@@ -1447,7 +1447,7 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
                 </button>
                 <a
                   href={`mailto:?subject=${encodeURIComponent(
-                    `[المساعد القانوني اليمني] ${devSubject || DEV_MSG_TYPE_LABELS[devMsgType]}`
+                    `[المحامي الشاطر] ${devSubject || DEV_MSG_TYPE_LABELS[devMsgType]}`
                   )}&body=${encodeURIComponent(buildDeveloperMessagePlainText())}`}
                   className="px-3 py-2 text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5 whitespace-nowrap"
                 >

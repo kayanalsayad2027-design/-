@@ -150,7 +150,7 @@ export const UpcomingHearings48hSection: React.FC<UpcomingHearings48hSectionProp
       await createGoogleCalendarEvent(token, {
         summary: pendingGoogleSync.title,
         location: pendingGoogleSync.court,
-        description: `تذكير تلقائي من المساعد القانوني اليمني\n${
+        description: `تذكير تلقائي من المحامي الشاطر\n${
           pendingGoogleSync.caseNumber ? `رقم القضية: ${pendingGoogleSync.caseNumber}\n` : ''
         }${pendingGoogleSync.clientName ? `الموكل: ${pendingGoogleSync.clientName}\n` : ''}${
           pendingGoogleSync.notes || ''

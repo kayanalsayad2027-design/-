@@ -604,7 +604,7 @@ export const WordDocumentPreviewEditorModal: React.FC<WordPreviewEditorProps> = 
                     )}
                   </div>
                   <div className="text-center text-[11px] text-slate-400 border-t border-slate-100 dark:border-slate-800/80 pt-2">
-                    {customFooter || 'صادر عبر منصة المساعد القانوني اليمني · مكتب المحاماة الرسمي'}
+                    {customFooter || 'صادر عبر منصة المحامي الشاطر · مكتب المحاماة الرسمي'}
                   </div>
                 </footer>
               )}

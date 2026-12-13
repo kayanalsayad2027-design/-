@@ -65,7 +65,7 @@ export async function generateLegalDocxBuffer(input: DocxExportInput): Promise<B
   const subtitleText =
     input.firmSubtitle || 'مكتب المحاماة والاستشارات القانونية والتوثيق';
   const footerText =
-    input.footerNote || 'جميع الحقوق محفوظة · صادر عبر منصة المساعد القانوني اليمني';
+    input.footerNote || 'جميع الحقوق محفوظة · صادر عبر منصة المحامي الشاطر';
   const stampTitle = input.stampText || 'ختم المكتب / توقيع المحامي';
   const parsedLogo = parseLogoImage(input.logoBase64);
 

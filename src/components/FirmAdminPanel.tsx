@@ -54,6 +54,7 @@ import {
   type PowerOfAttorney,
   type UserProfile,
 } from '../types/legal.ts';
+import { APP_OWNER_EMAILS, isAppOwnerEmail } from '../config/appOwners.ts';
 
 interface FirmAdminPanelProps {
   firm: Firm;
@@ -104,7 +105,7 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
   const [sessions, setSessions] = useState<DeviceSession[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<Exclude<FirmRole, 'owner'>>('lawyer');
+  const [inviteRole, setInviteRole] = useState<FirmRole>('lawyer');
   const [mfaPin, setMfaPin] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
@@ -183,7 +184,7 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
 
   const handleUpdateMember = async (
     target: FirmMember,
-    role: Exclude<FirmRole, 'owner'>,
+    role: FirmRole,
     status: 'active' | 'suspended'
   ) => {
     setError('');
@@ -624,9 +625,12 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
             />
             <select
               value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as Exclude<FirmRole, 'owner'>)}
+              onChange={(e) => setInviteRole(e.target.value as FirmRole)}
               className="px-3 py-2 text-xs border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             >
+              {currentMember.role === 'owner' && (
+                <option value="owner">مالك مشارك (صلاحيات كاملة)</option>
+              )}
               <option value="partner">الشريك</option>
               <option value="lawyer">المحامي</option>
               <option value="paralegal">المساعد القانوني</option>
@@ -679,9 +683,19 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
 
       {/* Firm Members & RBAC */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-        <div className="flex items-center gap-2">
-          <Shield className="w-5 h-5 text-slate-700 dark:text-slate-300" />
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">أعضاء المكتب والأدوار الوظيفية</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Shield className="w-5 h-5 text-slate-700 dark:text-slate-300" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">أعضاء المكتب والأدوار الوظيفية</h2>
+          </div>
+          {perms.canManageMembers && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              مالكو التطبيق المعتمدون:{' '}
+              <span dir="ltr" className="font-mono-num text-slate-700 dark:text-slate-300">
+                {APP_OWNER_EMAILS.join(' · ')}
+              </span>
+            </p>
+          )}
         </div>
         {loading ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">جارٍ التحميل...</p>
@@ -698,54 +712,78 @@ export const FirmAdminPanel: React.FC<FirmAdminPanelProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {members.map((m) => (
-                  <tr key={m.uid} className="border-b border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-300">
-                    <td className="py-2.5 font-medium text-slate-900 dark:text-slate-100">{m.displayName}</td>
-                    <td className="py-2.5 text-slate-600 dark:text-slate-400">{m.email}</td>
-                    <td className="py-2.5">{ROLE_LABELS_AR[m.role]}</td>
-                    <td className="py-2.5">{m.status === 'active' ? 'نشط' : 'موقوف'}</td>
-                    {perms.canManageMembers && (
-                      <td className="py-2.5">
-                        {m.role === 'owner' ? (
-                          <span className="text-slate-400 dark:text-slate-500">مالك رئيسي</span>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <select
-                              value={m.role}
-                              onChange={(e) =>
-                                handleUpdateMember(
-                                  m,
-                                  e.target.value as Exclude<FirmRole, 'owner'>,
-                                  m.status
-                                )
-                              }
-                              className="px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                            >
-                              <option value="partner">الشريك</option>
-                              <option value="lawyer">المحامي</option>
-                              <option value="paralegal">المساعد القانوني</option>
-                              <option value="trainee">متدرب قانوني</option>
-                              <option value="admin_staff">الموظف الإداري</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleUpdateMember(
-                                  m,
-                                  m.role as Exclude<FirmRole, 'owner'>,
-                                  m.status === 'active' ? 'suspended' : 'active'
-                                )
-                              }
-                              className="px-2.5 py-1 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
-                            >
-                              {m.status === 'active' ? 'تعليق' : 'تفعيل'}
-                            </button>
-                          </div>
-                        )}
+                {members.map((m) => {
+                  const isPrimaryOwner = m.uid === firm.ownerUid;
+                  const isCoOwner = m.role === 'owner' && !isPrimaryOwner;
+                  const canEditTarget =
+                    !isPrimaryOwner &&
+                    m.uid !== currentMember.uid &&
+                    (currentMember.role === 'owner' || m.role !== 'owner');
+                  return (
+                    <tr key={m.uid} className="border-b border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-300">
+                      <td className="py-2.5 font-medium text-slate-900 dark:text-slate-100">{m.displayName}</td>
+                      <td className="py-2.5 text-slate-600 dark:text-slate-400" dir="ltr">
+                        {m.email}
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="py-2.5">
+                        {isPrimaryOwner
+                          ? 'مالك رئيسي'
+                          : isCoOwner
+                          ? 'مالك مشارك'
+                          : ROLE_LABELS_AR[m.role]}
+                        {isAppOwnerEmail(m.email) && !isPrimaryOwner && !isCoOwner && ' (مالك تطبيق)'}
+                      </td>
+                      <td className="py-2.5">{m.status === 'active' ? 'نشط' : 'موقوف'}</td>
+                      {perms.canManageMembers && (
+                        <td className="py-2.5">
+                          {isPrimaryOwner ? (
+                            <span className="text-slate-400 dark:text-slate-500">مالك رئيسي</span>
+                          ) : !canEditTarget ? (
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {isCoOwner ? 'مالك مشارك' : 'حسابك الحالي'}
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={m.role}
+                                onChange={(e) =>
+                                  handleUpdateMember(
+                                    m,
+                                    e.target.value as FirmRole,
+                                    m.status
+                                  )
+                                }
+                                className="px-2 py-1 border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              >
+                                {currentMember.role === 'owner' && (
+                                  <option value="owner">مالك مشارك</option>
+                                )}
+                                <option value="partner">الشريك</option>
+                                <option value="lawyer">المحامي</option>
+                                <option value="paralegal">المساعد القانوني</option>
+                                <option value="trainee">متدرب قانوني</option>
+                                <option value="admin_staff">الموظف الإداري</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateMember(
+                                    m,
+                                    m.role,
+                                    m.status === 'active' ? 'suspended' : 'active'
+                                  )
+                                }
+                                className="px-2.5 py-1 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded hover:bg-slate-50 dark:hover:bg-slate-800"
+                              >
+                                {m.status === 'active' ? 'تعليق' : 'تفعيل'}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

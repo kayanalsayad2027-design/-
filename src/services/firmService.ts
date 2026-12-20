@@ -255,6 +255,83 @@ export async function getOwnedFirms(ownerUid: string): Promise<Firm[]> {
   }
 }
 
+export async function listAppOwnerAccessibleFirms(): Promise<Firm[]> {
+  const path = 'firms';
+  try {
+    const snap = await getDocs(query(collection(db, 'firms'), limit(20)));
+    return snap.docs.map((d) => d.data() as Firm);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function ensureCoOwnerMembership(params: {
+  firmId: string;
+  uid: string;
+  email: string;
+  displayName: string;
+}): Promise<FirmMember> {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const memberPath = `firms/${params.firmId}/members/${params.uid}`;
+  try {
+    const memberRef = doc(db, 'firms', params.firmId, 'members', params.uid);
+    const snap = await getDoc(memberRef);
+    if (snap.exists()) {
+      const existing = snap.data() as FirmMember;
+      if (existing.role === 'owner' && existing.status === 'active') {
+        return existing;
+      }
+      if (existing.status === 'active' && existing.role !== 'owner') {
+        await updateDoc(memberRef, {
+          role: 'owner',
+          status: 'active',
+          displayName: existing.displayName || params.displayName,
+          updatedAt: serverTimestamp(),
+        });
+        await logAudit(params.firmId, {
+          action: 'CO_OWNER_PROMOTED',
+          resourceType: 'member',
+          resourceId: params.uid,
+          actorUid: params.uid,
+          actorEmail: normalizedEmail,
+          details: `ترقية المالك المعتمد للتطبيق (${normalizedEmail}) إلى دور مالك مشارك`,
+        });
+        return { ...existing, role: 'owner', status: 'active' };
+      }
+      return existing;
+    }
+
+    const batch = writeBatch(db);
+    const memberDoc: FirmMember = {
+      uid: params.uid,
+      email: normalizedEmail,
+      displayName: params.displayName || normalizedEmail.split('@')[0],
+      role: 'owner',
+      status: 'active',
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(memberRef, memberDoc);
+    batch.update(doc(db, 'users', params.uid), {
+      activeFirmId: params.firmId,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    await logAudit(params.firmId, {
+      action: 'CO_OWNER_JOINED',
+      resourceType: 'member',
+      resourceId: params.uid,
+      actorUid: params.uid,
+      actorEmail: normalizedEmail,
+      details: `انضمام المالك المشارك المعتمد للتطبيق (${normalizedEmail}) بصلاحيات المالك`,
+    });
+    return memberDoc;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, memberPath);
+  }
+}
+
 export async function getPendingInvitesForEmail(email: string): Promise<FirmInvite[]> {
   const path = 'invitesByCode';
   try {
@@ -297,7 +374,7 @@ export async function createFirmInvite(params: {
   firmId: string;
   firmName: string;
   email: string;
-  role: Exclude<FirmRole, 'owner'>;
+  role: FirmRole;
   invitedByUid: string;
   invitedByEmail: string;
 }): Promise<FirmInvite> {
@@ -384,7 +461,7 @@ export async function acceptFirmInvite(params: {
 export async function updateMemberRoleOrStatus(params: {
   firmId: string;
   memberUid: string;
-  role: Exclude<FirmRole, 'owner'>;
+  role: FirmRole;
   status: 'active' | 'suspended';
   displayName: string;
   actorUid: string;

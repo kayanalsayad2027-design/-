@@ -168,7 +168,7 @@ export interface FirmInvite {
   firmId: string;
   firmName: string;
   email: string;
-  role: Exclude<FirmRole, 'owner'>;
+  role: FirmRole;
   inviteCode: string;
   invitedByUid: string;
   status: 'pending' | 'accepted' | 'revoked';

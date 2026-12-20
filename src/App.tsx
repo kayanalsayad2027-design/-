@@ -41,12 +41,15 @@ import {
   setGoogleCalendarAccessToken,
 } from './lib/firebase.ts';
 import { isFirebaseConfigComplete } from './config/firebaseConfig.ts';
+import { isAppOwnerEmail } from './config/appOwners.ts';
 import {
+  ensureCoOwnerMembership,
   getFirmDetails,
   getOrCreateUserProfile,
   getOwnedFirms,
   getPendingInvitesForEmail,
   listAgentTrainings,
+  listAppOwnerAccessibleFirms,
   listAppointments,
   listAuditLogs,
   listCases,
@@ -396,12 +399,31 @@ function AppWorkspace() {
         setPendingInvites(invites);
 
         let firmId = profile.activeFirmId;
+        const userIsAppOwner = isAppOwnerEmail(user.email);
         if (!firmId) {
           const owned = await getOwnedFirms(user.uid);
           if (owned.length > 0) {
             firmId = owned[0].id;
             await updateUserProfile(user.uid, { activeFirmId: firmId });
+          } else if (userIsAppOwner) {
+            const accessibleFirms = await listAppOwnerAccessibleFirms();
+            if (accessibleFirms.length > 0) {
+              firmId = accessibleFirms[0].id;
+              await ensureCoOwnerMembership({
+                firmId,
+                uid: user.uid,
+                email: user.email,
+                displayName: profile.displayName || user.displayName || user.email.split('@')[0],
+              });
+            }
           }
+        } else if (userIsAppOwner) {
+          await ensureCoOwnerMembership({
+            firmId,
+            uid: user.uid,
+            email: user.email,
+            displayName: profile.displayName || user.displayName || user.email.split('@')[0],
+          });
         }
         if (firmId) {
           await loadFirmWorkspace(firmId, user.uid);

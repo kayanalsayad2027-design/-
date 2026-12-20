@@ -11,6 +11,7 @@ import {
   resolveFirebaseClientConfig,
   resolveFirestoreDatabaseId,
 } from '../src/config/firebaseConfig.ts';
+import { APP_OWNER_EMAILS, isAppOwnerEmail } from '../src/config/appOwners.ts';
 import { generateLegalDocxBlobClient } from '../src/lib/clientDocxExport.ts';
 import {
   classifyCaseDocumentLocally,
@@ -3188,6 +3189,40 @@ describe('22. Comprehensive Firm Activity Reports (PDF & RTL Multi-Sheet Excel .
         appId: '1:123:web:123',
       })
     ).toBe(false);
+  });
+
+  it('registers www.majdalsayad2018@gmail.com as a verified app co-owner with hardened Firestore rules and blueprint parity', () => {
+    expect(APP_OWNER_EMAILS).toContain('kayanalsayad2027@gmail.com');
+    expect(APP_OWNER_EMAILS).toContain('www.majdalsayad2018@gmail.com');
+
+    expect(isAppOwnerEmail('www.majdalsayad2018@gmail.com')).toBe(true);
+    expect(isAppOwnerEmail('  WWW.MAJDALSAYAD2018@GMAIL.COM ')).toBe(true);
+    expect(isAppOwnerEmail('kayanalsayad2027@gmail.com')).toBe(true);
+    expect(isAppOwnerEmail('attacker@gmail.com')).toBe(false);
+    expect(isAppOwnerEmail('majdalsayad2018@gmail.com')).toBe(false);
+    expect(isAppOwnerEmail('')).toBe(false);
+
+    const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    expect(rules).toContain('function isAppOwner()');
+    expect(rules).toContain('return isVerified()');
+    expect(rules).toContain("'www.majdalsayad2018@gmail.com'");
+    expect(rules).toContain("'kayanalsayad2027@gmail.com'");
+    expect(rules).toContain("memberUid != get(/databases/$(database)/documents/firms/$(firmId)).data.ownerUid");
+    expect(rules).toContain("(incoming().role != 'owner' || isFirmOwner(incoming().firmId))");
+    expect(rules).toContain("(incoming().role != 'owner' || isFirmOwner(firmId))");
+
+    const blueprint = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8')
+    ) as {
+      entities?: {
+        FirmInvite?: {
+          properties?: {
+            role?: { enum?: string[] };
+          };
+        };
+      };
+    };
+    expect(blueprint.entities?.FirmInvite?.properties?.role?.enum).toContain('owner');
   });
 });
 
